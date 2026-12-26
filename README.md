@@ -1,6 +1,6 @@
-# Vein
+# Vein Remote
 
-A fast remote display, from [Blood Down Under](https://blooddownunder.dev/vein/). Text arrives exact to the pixel, film plays as video, and sound and clipboard come along. The codec is written in [Blood](https://github.com/anomalyco/blood); the servers are C and the apps are Swift.
+Vein is a fast remote display, from [Blood Down Under](https://blooddownunder.dev/vein/). Text arrives exact to the pixel, film plays as video, and sound and clipboard come along. The codec is written in [Blood](https://github.com/anomalyco/blood); the servers are C and the apps are Swift.
 
 **Status: preview.** Use it on networks you trust: the encryption handshake has had no outside review yet. What is tested and what is not: [docs/STATUS.md](docs/STATUS.md).
 
@@ -95,7 +95,7 @@ Ryzen 9 9950X with other VMs running, 4 encoder threads, two runs each. A real n
 
 ## Tests
 
-`(cd core && blood test)` runs the codec tests. `tests/bench_vein.sh rect 1920x1080` and `tests/bench_spice.sh rect 1920x1080` run the comparison after `tests/mkinitrd.sh`. `LINK="2 200 1000"` before the first adds 2% loss, 200 us delay and a 1 Gb/s limit.
+`(cd libs/codec && blood test)` runs the codec tests. `tests/bench_vein.sh rect 1920x1080` and `tests/bench_spice.sh rect 1920x1080` run the comparison after `tests/mkinitrd.sh`. `LINK="2 200 1000"` before the first adds 2% loss, 200 us delay and a 1 Gb/s limit.
 
 The wire format is in [docs/PROTOCOL.md](docs/PROTOCOL.md).
 
