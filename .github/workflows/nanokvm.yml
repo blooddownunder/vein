@@ -24,6 +24,16 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     steps:
+      - name: Reserve space for the Sipeed SDK and compiler
+        if: runner.environment == 'github-hosted'
+        run: |
+          # The builder alone expands to 12 GB. Docker also keeps compressed
+          # layers, and the Blood bootstrap needs several GB of scratch space.
+          df -h /
+          if (( $(df -BG --output=avail / | tail -1 | tr -d 'G ') < 26 )); then
+            sudo rm -rf /usr/local/lib/android /usr/share/dotnet
+          fi
+          df -h /
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -43,6 +53,12 @@ jobs:
         env:
           BLOOD_JOBS: 4
         run: ./build.sh nanokvm
+      - name: Check remaining disk and memory
+        if: failure()
+        run: |
+          df -h /
+          free -h
+          docker system df
       - uses: actions/upload-artifact@v7
         with:
           name: vein-nanokvm
