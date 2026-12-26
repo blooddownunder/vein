@@ -1,0 +1,17 @@
+/build/
+/libs/codec/.blood/
+/.toolchain/
+# Made by the build
+/apple/build/
+/apple/lib/
+/apple/*.xcodeproj/
+/apple/gen/
+# Private to one machine
+/apple/local.env
+*.key
+*.login
+*.pem
+*.p12
+*.mobileprovision
+.DS_Store
+__pycache__/

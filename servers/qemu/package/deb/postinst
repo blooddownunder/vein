@@ -1,0 +1,25 @@
+#!/bin/sh
+set -e
+[ "$1" = configure ] || exit 0
+getent group kvm >/dev/null || groupadd --system kvm
+getent group render >/dev/null || groupadd --system render
+install -d -m 700 /etc/vein /var/lib/vein
+/usr/lib/systemd/systemd-sysctl /usr/lib/sysctl.d/60-vein.conf >/dev/null 2>&1 || true
+# Older libvirt profiles read only the "local" file.
+base=/etc/apparmor.d/abstractions/libvirt-qemu own=/etc/apparmor.d/local/abstractions/libvirt-qemu
+if [ -f $base ] && ! grep -q 'libvirt-qemu\.d' $base && ! grep -qs "wave.fifo rw, # vein" $own; then
+    install -d /etc/apparmor.d/local/abstractions
+    printf '%s # vein\n' '/run/vein/*/*.sock rw,' '/run/vein/*/wave.fifo rw,' >>$own
+fi
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+    systemctl enable -q vein-sync.service
+    # Displays of running VMs stay as they are: a VM loses its screen when its server restarts.
+    systemctl restart vein-sync.service
+    for s in /etc/systemd/system/sockets.target.wants/vein@*.socket; do
+        [ -e "$s" ] || continue
+        s=${s##*/}
+        systemctl is-active -q "${s%.socket}.service" || systemctl restart "$s" || true
+    done
+fi
+[ -n "$2" ] || echo "Vein is installed. Give a VM a display with: vein attach VM"

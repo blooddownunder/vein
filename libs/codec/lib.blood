@@ -1,0 +1,834 @@
+/// Vein tile codec. No I/O and no allocation: the caller owns every buffer.
+///
+/// A frame is BGRX, split into 16x16 tiles. Every record is self-contained and fits in one
+/// datagram, so a lost datagram costs only its own tiles.
+///
+/// Record: `u16 tile index`, `u8 mode`, then the body.
+///
+/// | mode  | body                                              |
+/// |-------|---------------------------------------------------|
+/// | SOLID | `u8 run - 1`, 3-byte colour                       |
+/// | PAL1  | 2 colours, 1 index bit plane                      |
+/// | PAL2  | 4 colours, 2 index bit planes                     |
+/// | PAL4  | `u8 count`, colours, 4 index bit planes           |
+/// | PLANE | base colour, 12 nibble widths, residual bit planes |
+/// | RAW   | 768 bytes, BGR                                    |
+/// | BC1   | 16 blocks of 8 bytes, lossy                       |
+/// | COARSE| `PLANE` body of 6-bit channels, lossy             |
+namespace vein
+
+pub const TILE: u64 = 16
+pub const MODE_SOLID: u8 = 0
+pub const MODE_PAL1: u8 = 1
+pub const MODE_PAL2: u8 = 2
+pub const MODE_PAL4: u8 = 3
+pub const MODE_PLANE: u8 = 4
+pub const MODE_RAW: u8 = 5
+pub const MODE_BC1: u8 = 6
+pub const MODE_COARSE: u8 = 7
+
+/// Largest record: header plus a raw tile.
+pub const MAX_RECORD: u64 = 771
+/// Per-tile state bits. The high nibble is heat: it rises on change and decays when quiet.
+pub const ST_FORCE: u8 = 1
+pub const ST_LOSSY: u8 = 2
+priv const HEAT_STEP: u8 = 0x10
+priv const HEAT_HOT: u8 = 0x80
+
+pub const FLAG_LOSSY: u32 = 1
+
+/// A horizontal slice of a frame that starts on a tile row. Give each thread its own band and
+/// the matching part of every buffer. `payload_max` must be at least `MAX_RECORD`.
+@repr(C) @derive(Copy)
+pub struct Band {
+    pub width: u32
+    pub height: u32
+    pub stride: u32
+    /// Frame index of the band's first tile.
+    pub tile0: u32
+    /// Damage in band tiles, half-open. Tiles outside it are not compared.
+    pub dmg_x0: u32
+    pub dmg_y0: u32
+    pub dmg_x1: u32
+    pub dmg_y1: u32
+    pub payload_max: u32
+    pub flags: u32
+}
+
+@repr(C) @derive(Copy)
+pub struct Dirty {
+    pub x0: u32
+    pub y0: u32
+    pub x1: u32
+    pub y1: u32
+}
+
+// ---------------------------------------------------------------------------
+// Tile load and compare
+
+/// Widest frame, in tiles.
+pub const MAX_COLS: u64 = 512
+
+/// Marks full tiles `from..to` of one tile row that differ between `a` and `b`. It reads in
+/// raster order, which the hardware prefetcher follows, and leaves the row in cache for encode.
+@inline
+priv fn mark_changed(a: [u8], b: [u8], at: u64, stride: u64, from: u64, to: u64, mut hit: [u8; 512]) {
+    let left = to - std.num.min(from, to)
+    for y in 0..16u64 {
+        if left == 0 { return }
+        let row = at + y * stride
+        for x in from..to {
+            if hit[x] != 0 { continue }
+            let p = row + x * 64
+            let d = (std.simd.u32x8.load(a, p) ^ std.simd.u32x8.load(b, p)) | (std.simd.u32x8.load(a, p + 32) ^ std.simd.u32x8.load(b, p + 32))
+            if std.simd.boolx8.bitmask(d != std.simd.u32x8.splat(0)) != 0 {
+                hit[x] = 1
+                left -= 1
+            }
+        }
+    }
+}
+
+/// Compares a tile clipped by the right or bottom edge.
+priv fn differs_clipped(a: [u8], b: [u8], at: u64, stride: u64, tw: u64, th: u64) -> bool {
+    for y in 0..th {
+        for x in 0..tw {
+            let p = at + y * stride + x * 4
+            if std.bytes.load_u32_le(a, p) != std.bytes.load_u32_le(b, p) { return true }
+        }
+    }
+    false
+}
+
+/// Copies a tile to `t` with X cleared, and to `prev` as it is. Clipped tiles repeat the
+/// last column and row.
+@inline
+priv fn load_tile(cur: [u8], mut prev: [u8], at: u64, stride: u64, tw: u64, th: u64, mut t: [u8; 1024]) {
+    let keep = std.simd.u32x8.splat(0x00ff_ffff)
+    if tw == 16 && th == 16 {
+        for y in 0..16u64 {
+            let p = at + y * stride
+            let a = std.simd.u32x8.load(cur, p)
+            let b = std.simd.u32x8.load(cur, p + 32)
+            std.simd.u32x8.store(a, mut prev, p)
+            std.simd.u32x8.store(b, mut prev, p + 32)
+            std.simd.u32x8.store(a & keep, mut t, y * 64)
+            std.simd.u32x8.store(b & keep, mut t, y * 64 + 32)
+        }
+        return
+    }
+    for y in 0..16u64 {
+        let sy = if y < th { y } else { th - 1 }
+        for x in 0..16u64 {
+            let sx = if x < tw { x } else { tw - 1 }
+            let p = at + sy * stride + sx * 4
+            let v = std.bytes.load_u32_le(cur, p)
+            if y < th && x < tw { std.bytes.store_u32_le_slice(mut prev, p, v) }
+            std.bytes.store_u32_le_slice(mut t, y * 64 + x * 4, v & 0x00ff_ffff)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Small writers
+
+@inline
+priv fn put_bgr(mut out: [u8], at: u64, v: u32) {
+    out[at] = (v & 255).to_u8()
+    out[at + 1] = ((v >> 8) & 255).to_u8()
+    out[at + 2] = ((v >> 16) & 255).to_u8()
+}
+
+@inline
+priv fn get_bgr(src: [u8], at: u64) -> u32 {
+    src[at].to_u32() | (src[at + 1].to_u32() << 8) | (src[at + 2].to_u32() << 16)
+}
+
+@inline
+priv fn put_u16(mut out: [u8], at: u64, v: u32) {
+    out[at] = (v & 255).to_u8()
+    out[at + 1] = ((v >> 8) & 255).to_u8()
+}
+
+@inline
+priv fn get_u16(src: [u8], at: u64) -> u32 { src[at].to_u32() | (src[at + 1].to_u32() << 8) }
+
+// ---------------------------------------------------------------------------
+// Bit masks and vector helpers
+
+/// Planar scratch is three channels (B, G, R) of a 16-byte base row, then 256 pixels.
+priv const CHAN: u64 = 272
+
+/// Gathers byte 0 of four pixels, then byte 1, and so on. It is its own inverse.
+priv const GATHER: [u8; 16] = [0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15]
+priv const BYTE_OF_BIT: [u8; 32] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1,
+    2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3,
+]
+priv const BIT_OF_BYTE: [u8; 32] = [
+    1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128,
+    1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128,
+]
+
+/// Sets bit `i` of `m` when pixel `i` equals `v`.
+@inline
+priv fn match_mask(t: [u8; 1024], v: u32, mut m: [u32; 8]) {
+    let want = std.simd.u32x8.splat(v)
+    for i in 0..8u64 {
+        let a = std.simd.boolx8.bitmask(std.simd.u32x8.load(t, i * 128) == want)
+        let b = std.simd.boolx8.bitmask(std.simd.u32x8.load(t, i * 128 + 32) == want)
+        let c = std.simd.boolx8.bitmask(std.simd.u32x8.load(t, i * 128 + 64) == want)
+        let d = std.simd.boolx8.bitmask(std.simd.u32x8.load(t, i * 128 + 96) == want)
+        m[i] = a | (b << 8) | (c << 16) | (d << 24)
+    }
+}
+
+/// Lane `i` is set when bit `i` of `m` is.
+@inline(always)
+priv fn lanes32(m: u32) -> simd<bool, 32> {
+    let raw: [u8; 32] = [0u8; 32]
+    std.simd.u32x8.store(std.simd.u32x8.splat(m), mut raw, 0)
+    let v = std.simd.u8x32.swizzle(std.simd.u8x32.load(raw, 0), std.simd.u8x32.from_array(BYTE_OF_BIT))
+    (v & std.simd.u8x32.from_array(BIT_OF_BYTE)) != std.simd.u8x32.splat(0)
+}
+
+@inline(always)
+priv fn lanes8(m: u8) -> simd<bool, 8> {
+    let pick = std.simd.u32x8.from_array([1, 2, 4, 8, 16, 32, 64, 128])
+    (std.simd.u32x8.splat(m.to_u32()) & pick) != std.simd.u32x8.splat(0)
+}
+
+// ---------------------------------------------------------------------------
+// Palette modes
+
+/// True when 24 sampled pixels already hold more than 16 colours, so no palette can fit.
+@inline
+priv fn too_many_colours(t: [u8; 1024]) -> bool {
+    // Loaded pixels have X clear, so this value matches none of them.
+    let pal: [u32; 16] = [0xffff_ffffu32; 16]
+    let n: u64 = 0
+    for i in 0..24u64 {
+        let v = std.bytes.load_u32_le(t, ((i * 43) & 255) * 4)
+        let want = std.simd.u32x8.splat(v)
+        let hit = (std.simd.u32x8.load_slice(pal, 0) == want) | (std.simd.u32x8.load_slice(pal, 8) == want)
+        if std.simd.boolx8.bitmask(hit) == 0 {
+            if n == 16 { return true }
+            pal[n] = v
+            n += 1
+        }
+    }
+    false
+}
+
+/// Fills `pal` in first-use order and `planes` with the index bit planes. Returns the colour
+/// count, or 17 when the tile has more than 16.
+priv fn palettize(t: [u8; 1024], mut pal: [u32; 16], mut planes: [u32; 32]) -> u64 {
+    let left: [u32; 8] = [0xffff_ffffu32; 8]
+    let m: [u32; 8] = [0u32; 8]
+    let n: u64 = 0
+    for i in 0..32u64 { planes[i] = 0 }
+    for w in 0..8u64 {
+        while left[w] != 0 {
+            if n == 16 { return 17 }
+            let v = std.bytes.load_u32_le(t, (w * 32 + left[w].trailing_zeros().to_u64()) * 4)
+            pal[n] = v
+            match_mask(t, v, mut m)
+            for k in 0..8u64 { left[k] = left[k] & ~m[k] }
+            for b in 0..4u64 {
+                if ((n >> b) & 1) != 0 {
+                    for k in 0..8u64 { planes[b * 8 + k] = planes[b * 8 + k] | m[k] }
+                }
+            }
+            n += 1
+        }
+    }
+    n
+}
+
+/// Writes the palette record body for 2 to 16 colours. Returns its end.
+priv fn write_palette(pal: [u32; 16], planes: [u32; 32], n: u64, mut out: [u8], at: u64, mut mode: u8) -> u64 {
+    let p = at
+    let colours: u64 = 2
+    let bits: u64 = 1
+    mode = MODE_PAL1
+    if n > 4 {
+        mode = MODE_PAL4
+        colours = n
+        bits = 4
+        out[p] = n.to_u8()
+        p += 1
+    } else if n > 2 {
+        mode = MODE_PAL2
+        colours = 4
+        bits = 2
+    }
+    for i in 0..colours { put_bgr(mut out, p + i * 3, if i < n { pal[i] } else { 0 }) }
+    p += colours * 3
+    for i in 0..bits * 8 { std.bytes.store_u32_le_slice(mut out, p + i * 4, planes[i]) }
+    p + bits * 32
+}
+
+/// Expands `bits` index planes at `at` through `pal`.
+@inline
+priv fn read_palette(src: [u8], at: u64, bits: u64, pal: [u32; 16], mut t: [u8; 1024]) {
+    let c: [simd<u32, 8>; 16] = [std.simd.u32x8.splat(0); 16]
+    let count = 1u64 << bits
+    for i in 0..count { c[i] = std.simd.u32x8.splat(pal[i] | 0xff00_0000) }
+    for k in 0..32u64 {
+        let m0 = lanes8(src[at + k])
+        let v = std.simd.u32x8.select(m0, c[1], c[0])
+        if bits > 1 {
+            let m1 = lanes8(src[at + 32 + k])
+            v = std.simd.u32x8.select(m1, std.simd.u32x8.select(m0, c[3], c[2]), v)
+            if bits > 2 {
+                let m2 = lanes8(src[at + 64 + k])
+                let m3 = lanes8(src[at + 96 + k])
+                let b = std.simd.u32x8.select(m1, std.simd.u32x8.select(m0, c[7], c[6]), std.simd.u32x8.select(m0, c[5], c[4]))
+                let d = std.simd.u32x8.select(m1, std.simd.u32x8.select(m0, c[11], c[10]), std.simd.u32x8.select(m0, c[9], c[8]))
+                let e = std.simd.u32x8.select(m1, std.simd.u32x8.select(m0, c[15], c[14]), std.simd.u32x8.select(m0, c[13], c[12]))
+                v = std.simd.u32x8.select(m3, std.simd.u32x8.select(m2, e, d), std.simd.u32x8.select(m2, b, v))
+            }
+        }
+        std.simd.u32x8.store(v, mut t, k * 32)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Lossless residual planes
+
+/// Splits BGRX pixels into `b`, `g`, `r` planes, and fills the base row of each.
+@inline
+priv fn split(t: [u8; 1024], mut s: [u8; 816]) {
+    let order = std.simd.u8x16.from_array(GATHER)
+    for c in 0..3u64 { std.simd.u8x16.store(std.simd.u8x16.splat(t[c]), mut s, c * CHAN) }
+    let q: [u8; 16] = [0u8; 16]
+    for i in 0..64u64 {
+        std.simd.u8x16.store(std.simd.u8x16.swizzle(std.simd.u8x16.load(t, i * 16), order), mut q, 0)
+        std.bytes.store_u32_le_slice(mut s, 16 + i * 4, std.bytes.load_u32_le(q, 0))
+        std.bytes.store_u32_le_slice(mut s, CHAN + 16 + i * 4, std.bytes.load_u32_le(q, 4))
+        std.bytes.store_u32_le_slice(mut s, CHAN * 2 + 16 + i * 4, std.bytes.load_u32_le(q, 8))
+    }
+}
+
+@inline
+priv fn join(s: [u8; 816], mut t: [u8; 1024]) {
+    let order = std.simd.u8x16.from_array(GATHER)
+    let q: [u8; 16] = [255u8; 16]
+    for i in 0..64u64 {
+        std.bytes.store_u32_le_slice(mut q, 0, std.bytes.load_u32_le(s, 16 + i * 4))
+        std.bytes.store_u32_le_slice(mut q, 4, std.bytes.load_u32_le(s, CHAN + 16 + i * 4))
+        std.bytes.store_u32_le_slice(mut q, 8, std.bytes.load_u32_le(s, CHAN * 2 + 16 + i * 4))
+        std.simd.u8x16.store(std.simd.u8x16.swizzle(std.simd.u8x16.load(q, 0), order), mut t, i * 16)
+    }
+}
+
+/// Bits needed for the largest byte in `v`, 0 to 8.
+@inline(always)
+priv fn width_of(v: simd<u8, 32>) -> u64 {
+    let q: [u8; 32] = [0u8; 32]
+    std.simd.u8x32.store(v, mut q, 0)
+    let x = std.bytes.load_u64_le(q, 0) | std.bytes.load_u64_le(q, 8) | std.bytes.load_u64_le(q, 16) | std.bytes.load_u64_le(q, 24)
+    x = x | (x >> 32)
+    x = x | (x >> 16)
+    x = x | (x >> 8)
+    64 - (x & 255).leading_zeros()
+}
+
+/// Predicts each row from the one above, takes green out of blue and red, then packs each
+/// 4-row group as bit planes. Returns the end offset, or 0 when the body would reach `limit`.
+@overflow(wrap)
+priv fn write_planes(t: [u8; 1024], limit: u64, mut s: [u8; 816], mut out: [u8], at: u64) -> u64 {
+    split(t, mut s)
+    put_bgr(mut out, at, std.bytes.load_u32_le(t, 0))
+    let zero = std.simd.u8x32.splat(0)
+    let full = std.simd.u8x32.splat(255)
+    let sign = std.simd.u8x32.splat(128)
+    let d: [simd<u8, 32>; 24] = [zero; 24]
+    for k in 0..8u64 {
+        let g = std.simd.u8x32.load(s, CHAN + 16 + k * 32) - std.simd.u8x32.load(s, CHAN + k * 32)
+        let b = std.simd.u8x32.load(s, 16 + k * 32) - std.simd.u8x32.load(s, k * 32) - g
+        let r = std.simd.u8x32.load(s, CHAN * 2 + 16 + k * 32) - std.simd.u8x32.load(s, CHAN * 2 + k * 32) - g
+        d[k] = (b + b) ^ std.simd.u8x32.select(b >= sign, full, zero)
+        d[8 + k] = (g + g) ^ std.simd.u8x32.select(g >= sign, full, zero)
+        d[16 + k] = (r + r) ^ std.simd.u8x32.select(r >= sign, full, zero)
+    }
+    let widths: u64 = 0
+    let total: u64 = 0
+    for i in 0..12u64 {
+        let w = width_of(d[i * 2] | d[i * 2 + 1])
+        widths = widths | (w << (i * 4))
+        total += w
+    }
+    let p = at + 9
+    if 9 + total * 8 >= limit { return 0 }
+    put_u16(mut out, at + 3, (widths & 0xffff).to_u32())
+    std.bytes.store_u32_le_slice(mut out, at + 5, (widths >> 16).to_u32())
+    for i in 0..12u64 {
+        let a = d[i * 2]
+        let b = d[i * 2 + 1]
+        let bit = std.simd.u8x32.splat(1)
+        for _k in 0..(widths >> (i * 4)) & 15 {
+            std.bytes.store_u32_le_slice(mut out, p, std.simd.boolx32.bitmask((a & bit) != zero))
+            std.bytes.store_u32_le_slice(mut out, p + 4, std.simd.boolx32.bitmask((b & bit) != zero))
+            bit = bit + bit
+            p += 8
+        }
+    }
+    p
+}
+
+/// Reverses `write_planes`. Returns the end offset, or 0 when the body is malformed.
+@overflow(wrap)
+priv fn read_planes(src: [u8], at: u64, mut t: [u8; 1024]) -> u64 {
+    if at + 9 > src.len() { return 0 }
+    let widths = get_u16(src, at + 3).to_u64() | (std.bytes.load_u32_le(src, at + 5).to_u64() << 16)
+    let total: u64 = 0
+    for i in 0..12u64 {
+        let w = (widths >> (i * 4)) & 15
+        if w > 8 { return 0 }
+        total += w
+    }
+    let p = at + 9
+    if p + total * 8 > src.len() { return 0 }
+    let zero = std.simd.u8x32.splat(0)
+    let full = std.simd.u8x32.splat(255)
+    let one = std.simd.u8x32.splat(1)
+    let half = std.simd.u8x32.splat(127)
+    let d: [simd<u8, 32>; 24] = [zero; 24]
+    for i in 0..12u64 {
+        let a = zero
+        let b = zero
+        let bit = one
+        for _k in 0..(widths >> (i * 4)) & 15 {
+            a = a | std.simd.u8x32.select(lanes32(std.bytes.load_u32_le(src, p)), bit, zero)
+            b = b | std.simd.u8x32.select(lanes32(std.bytes.load_u32_le(src, p + 4)), bit, zero)
+            bit = bit + bit
+            p += 8
+        }
+        d[i * 2] = ((a >> one) & half) ^ std.simd.u8x32.select((a & one) != zero, full, zero)
+        d[i * 2 + 1] = ((b >> one) & half) ^ std.simd.u8x32.select((b & one) != zero, full, zero)
+    }
+    let s: [u8; 816] = [0u8; 816]
+    for k in 0..8u64 {
+        std.simd.u8x32.store(d[k] + d[8 + k], mut s, 16 + k * 32)
+        std.simd.u8x32.store(d[8 + k], mut s, CHAN + 16 + k * 32)
+        std.simd.u8x32.store(d[16 + k] + d[8 + k], mut s, CHAN * 2 + 16 + k * 32)
+    }
+    for c in 0..3u64 {
+        let up = std.simd.u8x16.splat(src[at + c])
+        for y in 1..17u64 {
+            up = up + std.simd.u8x16.load(s, c * CHAN + y * 16)
+            std.simd.u8x16.store(up, mut s, c * CHAN + y * 16)
+        }
+    }
+    join(s, mut t)
+    p
+}
+
+// ---------------------------------------------------------------------------
+// BC1
+
+/// Rounds each channel to RGB565.
+@inline(always) @overflow(wrap)
+priv fn to565(r: u32, g: u32, b: u32) -> u32 {
+    (((r * 249 + 1014) >> 11) << 11) | (((g * 253 + 505) >> 10) << 5) | ((b * 249 + 1014) >> 11)
+}
+
+@inline(always)
+priv fn from565(c: u32) -> u32 {
+    let r = (c >> 11) & 31
+    let g = (c >> 5) & 63
+    let b = c & 31
+    (((r << 3) | (r >> 2)) << 16) | (((g << 2) | (g >> 4)) << 8) | ((b << 3) | (b >> 2))
+}
+
+/// Bit `i` of the index moves to bit `2 * i`.
+priv const SPREAD: [u8; 16] = [0, 1, 4, 5, 16, 17, 20, 21, 64, 65, 68, 69, 80, 81, 84, 85]
+
+@inline(always) @overflow(wrap)
+priv fn chan(v: simd<u32, 8>, shift: u32) -> simd<u32, 8> {
+    (v >> std.simd.u32x8.splat(shift)) & std.simd.u32x8.splat(255)
+}
+
+/// Eight lanes: four of `a`, then four of `b`.
+@inline(always)
+priv fn pair(a: u32, b: u32) -> simd<u32, 8> { std.simd.u32x8.from_array([a, a, a, a, b, b, b, b]) }
+
+/// True when the four lanes from `from` have a negative sum.
+@inline(always) @overflow(wrap)
+priv fn negative(v: simd<u32, 8>, from: u64) -> bool {
+    let a = std.simd.u32x8.to_array(v)
+    (a[from] + a[from + 1] + a[from + 2] + a[from + 3]) >= 0x8000_0000
+}
+
+/// Encodes the two 4x4 blocks at `base` and `base + 16` of tile `t`.
+@overflow(wrap)
+priv fn bc1_pair(t: [u8; 1024], base: u64, mut out: [u8], at: u64) {
+    let lo: [u32; 6] = [0u32; 6]
+    let hi: [u32; 6] = [0u32; 6]
+    for k in 0..2u64 {
+        let mn = std.simd.u8x16.splat(255)
+        let mx = std.simd.u8x16.splat(0)
+        for y in 0..4u64 {
+            let v = std.simd.u8x16.load(t, base + k * 16 + y * 64)
+            mn = std.simd.u8x16.min(mn, v)
+            mx = std.simd.u8x16.max(mx, v)
+        }
+        let a = std.simd.u8x16.to_array(mn)
+        let b = std.simd.u8x16.to_array(mx)
+        for c in 0..3u64 {
+            let l = std.num.min(std.num.min(a[c], a[c + 4]), std.num.min(a[c + 8], a[c + 12])).to_u32()
+            let h = std.num.max(std.num.max(b[c], b[c + 4]), std.num.max(b[c + 8], b[c + 12])).to_u32()
+            // Pull the ends in by 1/16 to cut the average error.
+            let inset = (h - l) >> 4
+            lo[k * 3 + c] = l + inset
+            hi[k * 3 + c] = h - inset
+        }
+    }
+    // Follow the sign of each channel's covariance with green.
+    let mb = pair((lo[0] + hi[0]) >> 1, (lo[3] + hi[3]) >> 1)
+    let mg = pair((lo[1] + hi[1]) >> 1, (lo[4] + hi[4]) >> 1)
+    let mr = pair((lo[2] + hi[2]) >> 1, (lo[5] + hi[5]) >> 1)
+    let cb = std.simd.u32x8.splat(0)
+    let cr = cb
+    for y in 0..4u64 {
+        let v = std.simd.u32x8.load(t, base + y * 64)
+        let g = chan(v, 8) - mg
+        cb = cb + (chan(v, 0) - mb) * g
+        cr = cr + (chan(v, 16) - mr) * g
+    }
+    let e: [u32; 2] = [0u32; 2]
+    let d: [u32; 8] = [0u32; 8]
+    let bias: u32 = 1 << 26
+    for k in 0..2u64 {
+        let flip_b = negative(cb, k * 4)
+        let flip_r = negative(cr, k * 4)
+        let c0 = to565(if flip_r { lo[k * 3 + 2] } else { hi[k * 3 + 2] }, hi[k * 3 + 1], if flip_b { lo[k * 3] } else { hi[k * 3] })
+        let c1 = to565(if flip_r { hi[k * 3 + 2] } else { lo[k * 3 + 2] }, lo[k * 3 + 1], if flip_b { hi[k * 3] } else { lo[k * 3] })
+        let top = if c0 > c1 { c0 } else { c1 }
+        let bot = if c0 > c1 { c1 } else { c0 }
+        put_u16(mut out, at + k * 8, top)
+        put_u16(mut out, at + k * 8 + 2, bot)
+        let x = from565(top)
+        let z = from565(bot)
+        e[k] = z
+        d[k * 4] = (x & 255) - (z & 255)
+        d[k * 4 + 1] = ((x >> 8) & 255) - ((z >> 8) & 255)
+        d[k * 4 + 2] = (x >> 16) - (z >> 16)
+        d[k * 4 + 3] = d[k * 4] * d[k * 4] + d[k * 4 + 1] * d[k * 4 + 1] + d[k * 4 + 2] * d[k * 4 + 2]
+    }
+    let eb = pair(e[0] & 255, e[1] & 255)
+    let eg = pair((e[0] >> 8) & 255, (e[1] >> 8) & 255)
+    let er = pair(e[0] >> 16, e[1] >> 16)
+    let db = pair(d[0], d[4])
+    let dg = pair(d[1], d[5])
+    let dr = pair(d[2], d[6])
+    let t1 = pair(d[3] + bias, d[7] + bias)
+    let t3 = pair(d[3] * 3 + bias, d[7] * 3 + bias)
+    let t5 = pair(d[3] * 5 + bias, d[7] * 5 + bias)
+    let six = std.simd.u32x8.splat(6)
+    let off = std.simd.u32x8.splat(bias)
+    for y in 0..4u64 {
+        let v = std.simd.u32x8.load(t, base + y * 64)
+        let k = ((chan(v, 0) - eb) * db + (chan(v, 8) - eg) * dg + (chan(v, 16) - er) * dr) * six + off
+        // Quarter steps from the low to the high end are BC1 codes 1, 3, 2, 0.
+        let b0 = std.simd.boolx8.bitmask(k < t3).to_u64()
+        let b1 = std.simd.boolx8.bitmask((k >= t1) & (k < t5)).to_u64()
+        out[at + 4 + y] = SPREAD[b0 & 15] | (SPREAD[b1 & 15] << 1)
+        out[at + 12 + y] = SPREAD[(b0 >> 4) & 15] | (SPREAD[(b1 >> 4) & 15] << 1)
+    }
+}
+
+@overflow(wrap)
+priv fn bc1_unpack(src: [u8], at: u64, mut t: [u8; 1024], base: u64) {
+    let e0 = from565(get_u16(src, at)) | 0xff00_0000
+    let e1 = from565(get_u16(src, at + 2)) | 0xff00_0000
+    let ramp: [u32; 4] = [e0, e1, mix(e0, e1), mix(e1, e0)]
+    let bits = std.bytes.load_u32_le(src, at + 4)
+    for y in 0..4u64 {
+        let b = (bits >> (y.to_u32() * 8)).to_u64()
+        let p = base + y * 64
+        std.bytes.store_u32_le_slice(mut t, p, ramp[b & 3])
+        std.bytes.store_u32_le_slice(mut t, p + 4, ramp[(b >> 2) & 3])
+        std.bytes.store_u32_le_slice(mut t, p + 8, ramp[(b >> 4) & 3])
+        std.bytes.store_u32_le_slice(mut t, p + 12, ramp[(b >> 6) & 3])
+    }
+}
+
+/// Two parts `a`, one part `b`, per channel.
+@inline(always) @overflow(wrap)
+priv fn mix(a: u32, b: u32) -> u32 {
+    let r = (((a >> 16) & 255) * 2 + ((b >> 16) & 255)) / 3
+    let g = (((a >> 8) & 255) * 2 + ((b >> 8) & 255)) / 3
+    let c = ((a & 255) * 2 + (b & 255)) / 3
+    0xff00_0000 | (r << 16) | (g << 8) | c
+}
+
+// ---------------------------------------------------------------------------
+// Encoder
+
+/// Encodes one loaded tile body at `at`. `n` is the colour count. Returns the end offset.
+@inline
+priv fn encode_body(t: [u8; 1024], n: u64, lossy: bool, pal: [u32; 16], planes: [u32; 32], mut s: [u8; 816], mut out: [u8], at: u64, mut mode: u8) -> u64 {
+    if n <= 16 { return write_palette(pal, planes, n, mut out, at, mut mode) }
+    if lossy {
+        // Six bits per channel hides sensor noise and beats BC1 on smooth areas.
+        let q: [u8; 1024] = [0u8; 1024]
+        for k in 0..32u64 {
+            let v = std.simd.u32x8.load(t, k * 32) >> std.simd.u32x8.splat(2)
+            std.simd.u32x8.store(v & std.simd.u32x8.splat(0x003f_3f3f), mut q, k * 32)
+        }
+        let end = write_planes(q, 150, mut s, mut out, at)
+        if end != 0 {
+            mode = MODE_COARSE
+            return end
+        }
+        mode = MODE_BC1
+        for i in 0..8u64 { bc1_pair(t, (i >> 1) * 256 + (i & 1) * 32, mut out, at + i * 16) }
+        return at + 128
+    }
+    let end = write_planes(t, 768, mut s, mut out, at)
+    if end != 0 {
+        mode = MODE_PLANE
+        return end
+    }
+    mode = MODE_RAW
+    for i in 0..256u64 { put_bgr(mut out, at + i * 3, std.bytes.load_u32_le(t, i * 4)) }
+    at + 768
+}
+
+/// Encodes the tiles of `band` that changed, are forced, or need a lossless repair.
+///
+/// `prev` holds the last frame sent and is updated in place. `state` has one byte per tile and
+/// `sent` one entry per tile, set to the 1-based packet that carries it. `ends` gets the end
+/// offset of each packet in `out`. Returns the packet count.
+pub fn encode_band(band: Band, cur: [u8], mut prev: [u8], mut state: [u8], mut sent: [u32], mut out: [u8], mut ends: [u32]) -> u32 {
+    let w = band.width.to_u64()
+    let h = band.height.to_u64()
+    let stride = band.stride.to_u64()
+    let cols = (w + 15) / 16
+    let max = band.payload_max.to_u64()
+    if cols > MAX_COLS { return 0 }
+    let full = w / 16
+    let dx0 = band.dmg_x0.to_u64()
+    let dx1 = std.num.min(band.dmg_x1.to_u64(), cols)
+    let t: [u8; 1024] = [0u8; 1024]
+    let pal: [u32; 16] = [0u32; 16]
+    let planes: [u32; 32] = [0u32; 32]
+    let split: [u8; 816] = [0u8; 816]
+    let p: u64 = 0
+    let start: u64 = 0
+    let packets: u64 = 0
+    // Offset of the open solid run's count byte, its next tile and colour. 0 is no run.
+    let run_at: u64 = 0
+    let run_next: u64 = 0
+    let run_colour: u32 = 0
+    for ty in 0..(h + 15) / 16 {
+        let y = ty * 16
+        let th = if h - y < 16 { h - y } else { 16 }
+        let in_y = ty >= band.dmg_y0.to_u64() && ty < band.dmg_y1.to_u64()
+        let hit: [u8; 512] = [0u8; 512]
+        if in_y && th == 16 { mark_changed(cur, prev, y * stride, stride, dx0, std.num.min(dx1, full), mut hit) }
+        for tx in 0..cols {
+            let i = ty * cols + tx
+            let st = state[i]
+            let in_dmg = in_y && tx >= dx0 && tx < dx1
+            if !in_dmg && st == 0 { continue }
+            let x = tx * 16
+            let tw = if w - x < 16 { w - x } else { 16 }
+            let at = y * stride + x * 4
+            let changed = in_dmg && (if tw == 16 && th == 16 { hit[tx] != 0 } else { differs_clipped(cur, prev, at, stride, tw, th) })
+            let heat = st & 0xf0
+            if changed {
+                heat = if heat >= 0xc0 { 0xf0 } else { heat + HEAT_STEP * 3 }
+            } else if heat != 0 {
+                heat -= HEAT_STEP
+            }
+            let repair = !changed && heat == 0 && (st & ST_LOSSY) != 0
+            if !changed && !repair && (st & ST_FORCE) == 0 {
+                state[i] = heat | (st & ST_LOSSY)
+                continue
+            }
+            load_tile(cur, mut prev, at, stride, tw, th, mut t)
+            let n = if too_many_colours(t) { 17 } else { palettize(t, mut pal, mut planes) }
+            if n == 1 {
+                let colour = pal[0]
+                state[i] = heat
+                if run_at != 0 && run_next == i && run_colour == colour && out[run_at] < 255 {
+                    out[run_at] += 1
+                    run_next += 1
+                    sent[i] = (packets + 1).to_u32()
+                    continue
+                }
+                if p + 7 - start > max {
+                    ends[packets] = p.to_u32()
+                    packets += 1
+                    start = p
+                }
+                put_u16(mut out, p, i.to_u32() + band.tile0)
+                out[p + 2] = MODE_SOLID
+                out[p + 3] = 0
+                put_bgr(mut out, p + 4, colour)
+                run_at = p + 3
+                run_next = i + 1
+                run_colour = colour
+                p += 7
+                sent[i] = (packets + 1).to_u32()
+                continue
+            }
+            run_at = 0
+            let lossy = (band.flags & FLAG_LOSSY) != 0 && heat >= HEAT_HOT
+            let mode: u8 = 0
+            let end = encode_body(t, n, lossy, pal, planes, mut split, mut out, p + 3, mut mode)
+            put_u16(mut out, p, i.to_u32() + band.tile0)
+            out[p + 2] = mode
+            // The record is already in place; if it overflows the packet, it opens the next one.
+            if end - start > max {
+                ends[packets] = p.to_u32()
+                packets += 1
+                start = p
+            }
+            p = end
+            state[i] = heat | (if mode >= MODE_BC1 { ST_LOSSY } else { 0 })
+            sent[i] = (packets + 1).to_u32()
+        }
+    }
+    if p > start {
+        ends[packets] = p.to_u32()
+        packets += 1
+    }
+    packets.to_u32()
+}
+
+/// Forces a resend of every tile whose last carrier is a lost packet. `carrier` maps tile to
+/// packet number, and `lost` is a bitmap over `base..base + 64`. Returns the tile count.
+@overflow(wrap)
+pub fn mark_lost(carrier: [u64], base: u64, lost: u64, mut state: [u8]) -> u32 {
+    let n: u32 = 0
+    for i in 0..carrier.len() {
+        let d = carrier[i] - base
+        if d < 64 && ((lost >> d) & 1) != 0 {
+            state[i] = state[i] | ST_FORCE
+            n += 1
+        }
+    }
+    n
+}
+
+// ---------------------------------------------------------------------------
+// Decoder
+
+/// Writes a decoded tile, clipped to the frame.
+@inline
+priv fn store_tile(t: [u8; 1024], mut fb: [u8], stride: u64, x: u64, y: u64, tw: u64, th: u64) {
+    if tw == 16 {
+        for r in 0..th {
+            let p = (y + r) * stride + x * 4
+            std.simd.u32x8.store(std.simd.u32x8.load(t, r * 64), mut fb, p)
+            std.simd.u32x8.store(std.simd.u32x8.load(t, r * 64 + 32), mut fb, p + 32)
+        }
+        return
+    }
+    for r in 0..th {
+        for c in 0..tw {
+            std.bytes.store_u32_le_slice(mut fb, (y + r) * stride + (x + c) * 4, std.bytes.load_u32_le(t, r * 64 + c * 4))
+        }
+    }
+}
+
+/// Decodes one packet into the BGRX frame `fb`.
+///
+/// `seen` holds the packet number last applied to each tile, so a late packet can't overwrite
+/// newer pixels. `dirty` grows to cover the pixels written. Returns the tiles applied, or
+/// `0xffff_ffff` for a malformed packet.
+pub fn decode_packet(src: [u8], number: u64, width: u32, height: u32, stride: u32, mut fb: [u8], mut seen: [u64], mut dirty: Dirty) -> u32 {
+    let bad: u32 = 0xffff_ffff
+    let w = width.to_u64()
+    let h = height.to_u64()
+    let pitch = stride.to_u64()
+    let cols = (w + 15) / 16
+    let tiles = cols * ((h + 15) / 16)
+    let t: [u8; 1024] = [0u8; 1024]
+    let pal: [u32; 16] = [0u32; 16]
+    let n = src.len()
+    let p: u64 = 0
+    let applied: u32 = 0
+    while p < n {
+        if p + 7 > n { return bad }
+        let i = get_u16(src, p).to_u64()
+        let mode = src[p + 2]
+        let run: u64 = 1
+        p += 3
+        if mode == MODE_SOLID {
+            run = src[p].to_u64() + 1
+            let v = std.simd.u32x8.splat(get_bgr(src, p + 1) | 0xff00_0000)
+            for k in 0..32u64 { std.simd.u32x8.store(v, mut t, k * 32) }
+            p += 4
+        } else if mode == MODE_PAL1 {
+            if p + 38 > n { return bad }
+            pal[0] = get_bgr(src, p)
+            pal[1] = get_bgr(src, p + 3)
+            read_palette(src, p + 6, 1, pal, mut t)
+            p += 38
+        } else if mode == MODE_PAL2 {
+            if p + 76 > n { return bad }
+            for k in 0..4u64 { pal[k] = get_bgr(src, p + k * 3) }
+            read_palette(src, p + 12, 2, pal, mut t)
+            p += 76
+        } else if mode == MODE_PAL4 {
+            let c = src[p].to_u64()
+            if c == 0 || c > 16 || p + 1 + c * 3 + 128 > n { return bad }
+            for k in 0..c { pal[k] = get_bgr(src, p + 1 + k * 3) }
+            read_palette(src, p + 1 + c * 3, 4, pal, mut t)
+            p += 1 + c * 3 + 128
+        } else if mode == MODE_PLANE {
+            p = read_planes(src, p, mut t)
+            if p == 0 { return bad }
+        } else if mode == MODE_COARSE {
+            p = read_planes(src, p, mut t)
+            if p == 0 { return bad }
+            for k in 0..32u64 {
+                let v = std.simd.u32x8.load(t, k * 32) & std.simd.u32x8.splat(0x003f_3f3f)
+                std.simd.u32x8.store((v << std.simd.u32x8.splat(2)) | std.simd.u32x8.splat(0xff02_0202), mut t, k * 32)
+            }
+        } else if mode == MODE_RAW {
+            if p + 768 > n { return bad }
+            for k in 0..256u64 { std.bytes.store_u32_le_slice(mut t, k * 4, get_bgr(src, p + k * 3) | 0xff00_0000) }
+            p += 768
+        } else if mode == MODE_BC1 {
+            if p + 128 > n { return bad }
+            for b in 0..16u64 { bc1_unpack(src, p + b * 8, mut t, (b >> 2) * 256 + (b & 3) * 16) }
+            p += 128
+        } else {
+            return bad
+        }
+        if i + run > tiles { return bad }
+        for k in i..i + run {
+            if seen[k] > number { continue }
+            seen[k] = number
+            let x = (k % cols) * 16
+            let y = (k / cols) * 16
+            let tw = if w - x < 16 { w - x } else { 16 }
+            let th = if h - y < 16 { h - y } else { 16 }
+            store_tile(t, mut fb, pitch, x, y, tw, th)
+            grow(mut dirty, x.to_u32(), y.to_u32(), (x + tw).to_u32(), (y + th).to_u32())
+            applied += 1
+        }
+    }
+    applied
+}
+
+@inline
+priv fn grow(mut d: Dirty, x0: u32, y0: u32, x1: u32, y1: u32) {
+    if d.x1 == 0 {
+        d.x0 = x0
+        d.y0 = y0
+        d.x1 = x1
+        d.y1 = y1
+        return
+    }
+    d.x0 = if x0 < d.x0 { x0 } else { d.x0 }
+    d.y0 = if y0 < d.y0 { y0 } else { d.y0 }
+    d.x1 = if x1 > d.x1 { x1 } else { d.x1 }
+    d.y1 = if y1 > d.y1 { y1 } else { d.y1 }
+}

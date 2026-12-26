@@ -1,0 +1,3 @@
+  # Vein: the sockets and the sound pipe of the display server. The program itself is not confined by this.
+  /run/vein/*/*.sock rw,
+  /run/vein/*/wave.fifo rw,

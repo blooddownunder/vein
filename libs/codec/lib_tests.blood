@@ -1,0 +1,151 @@
+namespace vein
+
+/// Test frame: a mix of flat, text-like, gradient and noise areas.
+priv fn paint(w: u64, h: u64, stride: u64, seed: u32) -> Vec<u8> {
+    let v = Vec.filled<u8>(stride * h, 0)
+    let r = seed * 2 + 1
+    for y in 0..h {
+        for x in 0..w {
+            r = r.wrapping_mul(1664525).wrapping_add(1013904223)
+            let zone = (x / 48 + y / 32) % 6
+            let c: u32 = if zone == 0 { 0x202020 }
+                else if zone == 1 { if (r >> 28) < 4 { 0xffffff } else { 0x101820 } }
+                else if zone == 2 { ((x & 255) | ((y & 255) << 8) | (((x + y) & 255) << 16)).to_u32() }
+                else if zone == 3 { r >> 8 }
+                else if zone == 4 { ((r >> 29) * 0x111111) }
+                else { ((r >> 30) * 0x402010) }
+            std.bytes.store_u32_le_slice(mut v, y * stride + x * 4, c)
+        }
+    }
+    v
+}
+
+priv fn band(w: u32, h: u32, stride: u32, flags: u32) -> Band {
+    let cols = (w + 15) / 16
+    let rows = (h + 15) / 16
+    Band { width: w, height: h, stride, tile0: 0, dmg_x0: 0, dmg_y0: 0, dmg_x1: cols, dmg_y1: rows, payload_max: 1400, flags }
+}
+
+struct Rig { prev: Vec<u8>, state: Vec<u8>, sent: Vec<u32>, out: Vec<u8>, ends: Vec<u32>, fb: Vec<u8>, seen: Vec<u64>, number: u64 }
+
+priv fn rig(w: u64, h: u64, stride: u64) -> Rig {
+    let tiles = ((w + 15) / 16) * ((h + 15) / 16)
+    Rig {
+        prev: Vec.filled<u8>(stride * h, 0),
+        state: Vec.filled<u8>(tiles, ST_FORCE),
+        sent: Vec.filled<u32>(tiles, 0),
+        out: Vec.filled<u8>(tiles * MAX_RECORD + 64, 0),
+        ends: Vec.filled<u32>(tiles + 1, 0),
+        fb: Vec.filled<u8>(stride * h, 0),
+        seen: Vec.filled<u64>(tiles, 0),
+        number: 1,
+    }
+}
+
+/// Encodes `cur` and applies every packet except number `drop`. Returns the packet count.
+priv fn step(mut r: Rig, cur: Vec<u8>, b: Band, drop: u64) -> u64 {
+    let n = encode_band(b, cur, mut r.prev, mut r.state, mut r.sent, mut r.out, mut r.ends).to_u64()
+    let from: u64 = 0
+    for k in 0..n {
+        let to = r.ends[k].to_u64()
+        assert to - from <= b.payload_max.to_u64()
+        let d = Dirty { x0: 0, y0: 0, x1: 0, y1: 0 }
+        if k != drop {
+            let got = decode_packet(r.out[from..to], r.number + k, b.width, b.height, b.stride, mut r.fb, mut r.seen, mut d)
+            assert got != 0xffff_ffff
+            assert got > 0
+        }
+        from = to
+    }
+    r.number += n
+    n
+}
+
+priv fn same(a: Vec<u8>, b: Vec<u8>) -> bool {
+    let i: u64 = 0
+    while i < a.len() {
+        if (std.bytes.load_u32_le(a, i) & 0xffffff) != (std.bytes.load_u32_le(b, i) & 0xffffff) { return false }
+        i += 4
+    }
+    true
+}
+
+test "lossless frames survive a round trip at sizes that do not divide by 16" {
+    for dims in [(640u64, 360u64), (333u64, 217u64), (17u64, 15u64)] {
+        let (w, h) = dims
+        let stride = w * 4
+        let r = rig(w, h, stride)
+        for f in 0..4u32 {
+            let cur = paint(w, h, stride, f)
+            step(mut r, cur, band(w.to_u32(), h.to_u32(), stride.to_u32(), 0), std.u64.MAX)
+            assert same(cur, r.fb)
+        }
+    }
+}
+
+test "an unchanged frame sends nothing" {
+    let r = rig(640, 360, 2560)
+    let cur = paint(640, 360, 2560, 1)
+    let b = band(640, 360, 2560, 0)
+    assert step(mut r, cur, b, std.u64.MAX) > 0
+    assert step(mut r, cur, b, std.u64.MAX) == 0
+}
+
+test "a lost packet is repaired with current pixels" {
+    let r = rig(640, 360, 2560)
+    let b = band(640, 360, 2560, 0)
+    let one = paint(640, 360, 2560, 1)
+    let n = step(mut r, one, b, 5)
+    assert !same(one, r.fb)
+    let carrier = Vec.filled<u64>(r.sent.len(), 0)
+    for i in 0..r.sent.len() { carrier[i] = r.sent[i].to_u64() }
+    assert mark_lost(carrier, 1, 1u64 << 5, mut r.state) > 0
+    assert step(mut r, one, b, std.u64.MAX) < n
+    assert same(one, r.fb)
+}
+
+test "a late packet does not overwrite newer pixels" {
+    let r = rig(64, 64, 256)
+    let b = band(64, 64, 256, 0)
+    let old = paint(64, 64, 256, 1)
+    encode_band(b, old, mut r.prev, mut r.state, mut r.sent, mut r.out, mut r.ends)
+    let late = r.out[0..r.ends[0].to_u64()].to_vec()
+    r.number = 100
+    let new = Vec.filled<u8>(64 * 256, 0x33)
+    step(mut r, new, b, std.u64.MAX)
+    let d = Dirty { x0: 0, y0: 0, x1: 0, y1: 0 }
+    assert decode_packet(late, 1, 64, 64, 256, mut r.fb, mut r.seen, mut d) == 0
+    assert same(new, r.fb)
+}
+
+test "hot tiles go lossy, then return to lossless when quiet" {
+    let r = rig(640, 360, 2560)
+    let b = band(640, 360, 2560, FLAG_LOSSY)
+    let last = paint(640, 360, 2560, 0)
+    let first: u64 = 0
+    for f in 0..8u32 {
+        last = paint(640, 360, 2560, f)
+        let n = step(mut r, last, b, std.u64.MAX)
+        if f == 0 { first = n }
+        if f == 7 { assert n < first }
+    }
+    assert !same(last, r.fb)
+    for _k in 0..20u64 { step(mut r, last, b, std.u64.MAX) }
+    assert same(last, r.fb)
+}
+
+test "malformed packets never trap" (seed: u64, mut random: std.Tape) {
+    let r = rig(160, 96, 640)
+    let n = random.pick(300)
+    let v: Vec<u8> = []
+    for _i in 0..n { v.push(random.pick(256).to_u8()) }
+    let d = Dirty { x0: 0, y0: 0, x1: 0, y1: 0 }
+    decode_packet(v, 1, 160, 96, 640, mut r.fb, mut r.seen, mut d)
+    // The same bytes behind a valid header reach every mode.
+    for m in 0..8u8 {
+        let q: Vec<u8> = [1, 0, m]
+        for x in v { q.push(x) }
+        decode_packet(q, 2, 160, 96, 640, mut r.fb, mut r.seen, mut d)
+    }
+    assert decode_packet([1, 0, 9, 0, 0, 0, 0], 3, 160, 96, 640, mut r.fb, mut r.seen, mut d) == 0xffff_ffff
+}

@@ -1,0 +1,17 @@
+/// C entry points. Each one forwards to the codec function of the same name.
+namespace vein.c
+
+@export("vein_encode_band")
+pub fn encode_band(band: vein.Band, cur: [u8], mut prev: [u8], mut state: [u8], mut sent: [u32], mut out: [u8], mut ends: [u32]) -> u32 {
+    vein.encode_band(band, cur, mut prev, mut state, mut sent, mut out, mut ends)
+}
+
+@export("vein_mark_lost")
+pub fn mark_lost(carrier: [u64], base: u64, lost: u64, mut state: [u8]) -> u32 {
+    vein.mark_lost(carrier, base, lost, mut state)
+}
+
+@export("vein_decode_packet")
+pub fn decode_packet(src: [u8], number: u64, width: u32, height: u32, stride: u32, mut fb: [u8], mut seen: [u64], mut dirty: vein.Dirty) -> u32 {
+    vein.decode_packet(src, number, width, height, stride, mut fb, mut seen, mut dirty)
+}

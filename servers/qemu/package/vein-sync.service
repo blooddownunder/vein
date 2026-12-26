@@ -1,0 +1,15 @@
+[Unit]
+Description=Keeps Vein in step with Proxmox VMs
+Documentation=https://blooddownunder.dev/vein/
+ConditionPathExists=/usr/sbin/qm
+After=pve-cluster.service
+Before=pve-guests.service
+
+[Service]
+ExecStart=/usr/bin/vein sync
+Restart=on-failure
+RestartSec=10
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

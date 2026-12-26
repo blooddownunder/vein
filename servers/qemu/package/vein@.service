@@ -1,0 +1,31 @@
+# Starts when the VM connects to its sockets, and ends with the VM.
+[Unit]
+Description=Vein display server for VM %i
+After=network.target
+# So that it stops after the VMs when the host shuts down.
+Before=pve-guests.service libvirt-guests.service
+
+[Service]
+EnvironmentFile=/etc/vein/%i.conf
+LoadCredential=key:/etc/vein/%i.key
+ExecStart=/usr/lib/vein/veind --key ${CREDENTIALS_DIRECTORY}/key --port ${PORT} --mode ${MODE} $OPTIONS
+NotifyAccess=main
+LimitMEMLOCK=infinity
+CPUWeight=500
+Nice=-5
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+# Only graphics chips, to compress moving pictures.
+DevicePolicy=closed
+DeviceAllow=char-drm rw
+SupplementaryGroups=render
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=

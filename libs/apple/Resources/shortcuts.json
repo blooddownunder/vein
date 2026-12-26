@@ -1,0 +1,1821 @@
+[
+{
+"title": "Select all",
+"mods": [
+"super"
+],
+"code": 30,
+"key": "A"
+},
+{
+"title": "Universal copy",
+"mods": [
+"super"
+],
+"code": 46,
+"key": "C"
+},
+{
+"title": "Universal paste",
+"mods": [
+"super"
+],
+"code": 47,
+"key": "V"
+},
+{
+"title": "Universal cut",
+"mods": [
+"super"
+],
+"code": 45,
+"key": "X"
+},
+{
+"title": "Clipboard manager",
+"mods": [
+"super",
+"ctrl"
+],
+"code": 47,
+"key": "V"
+},
+{
+"title": "Switch input language",
+"mods": [
+"super"
+],
+"code": 23,
+"key": "I"
+},
+{
+"title": "Switch input language back",
+"mods": [
+"super",
+"shift"
+],
+"code": 23,
+"key": "I"
+},
+{
+"title": "Close window",
+"mods": [
+"super"
+],
+"code": 17,
+"key": "W"
+},
+{
+"title": "Close window",
+"mods": [
+"super"
+],
+"code": 16,
+"key": "Q"
+},
+{
+"title": "Close all windows",
+"mods": [
+"ctrl",
+"alt"
+],
+"code": 111,
+"key": "Delete"
+},
+{
+"title": "Toggle window split",
+"mods": [
+"super"
+],
+"code": 36,
+"key": "J"
+},
+{
+"title": "Toggle window floating/tiling",
+"mods": [
+"super"
+],
+"code": 20,
+"key": "T"
+},
+{
+"title": "Full screen",
+"mods": [
+"super"
+],
+"code": 33,
+"key": "F"
+},
+{
+"title": "Tiled full screen",
+"mods": [
+"super",
+"ctrl"
+],
+"code": 33,
+"key": "F"
+},
+{
+"title": "Full width",
+"mods": [
+"super",
+"alt"
+],
+"code": 33,
+"key": "F"
+},
+{
+"title": "Pop window out (float & pin)",
+"mods": [
+"super"
+],
+"code": 24,
+"key": "O"
+},
+{
+"title": "Save window width",
+"mods": [
+"super",
+"alt"
+],
+"code": 102,
+"key": "Home"
+},
+{
+"title": "Restore window width",
+"mods": [
+"super"
+],
+"code": 102,
+"key": "Home"
+},
+{
+"title": "Cycle workspace layout",
+"mods": [
+"super"
+],
+"code": 38,
+"key": "L"
+},
+{
+"title": "Cycle workspace layout back",
+"mods": [
+"super",
+"alt"
+],
+"code": 38,
+"key": "L"
+},
+{
+"title": "Focus on left window",
+"mods": [
+"super"
+],
+"code": 105,
+"key": "Left"
+},
+{
+"title": "Focus on right window",
+"mods": [
+"super"
+],
+"code": 106,
+"key": "Right"
+},
+{
+"title": "Focus on above window",
+"mods": [
+"super"
+],
+"code": 103,
+"key": "Up"
+},
+{
+"title": "Focus on below window",
+"mods": [
+"super"
+],
+"code": 108,
+"key": "Down"
+},
+{
+"title": "Switch to workspace 1",
+"mods": [
+"super"
+],
+"code": 2,
+"key": "1"
+},
+{
+"title": "Move window to workspace 1",
+"mods": [
+"super",
+"shift"
+],
+"code": 2,
+"key": "1"
+},
+{
+"title": "Move window silently to workspace 1",
+"mods": [
+"super",
+"alt",
+"shift"
+],
+"code": 2,
+"key": "1"
+},
+{
+"title": "Switch to workspace 2",
+"mods": [
+"super"
+],
+"code": 3,
+"key": "2"
+},
+{
+"title": "Move window to workspace 2",
+"mods": [
+"super",
+"shift"
+],
+"code": 3,
+"key": "2"
+},
+{
+"title": "Move window silently to workspace 2",
+"mods": [
+"super",
+"alt",
+"shift"
+],
+"code": 3,
+"key": "2"
+},
+{
+"title": "Switch to workspace 3",
+"mods": [
+"super"
+],
+"code": 4,
+"key": "3"
+},
+{
+"title": "Move window to workspace 3",
+"mods": [
+"super",
+"shift"
+],
+"code": 4,
+"key": "3"
+},
+{
+"title": "Move window silently to workspace 3",
+"mods": [
+"super",
+"alt",
+"shift"
+],
+"code": 4,
+"key": "3"
+},
+{
+"title": "Switch to workspace 4",
+"mods": [
+"super"
+],
+"code": 5,
+"key": "4"
+},
+{
+"title": "Move window to workspace 4",
+"mods": [
+"super",
+"shift"
+],
+"code": 5,
+"key": "4"
+},
+{
+"title": "Move window silently to workspace 4",
+"mods": [
+"super",
+"alt",
+"shift"
+],
+"code": 5,
+"key": "4"
+},
+{
+"title": "Switch to workspace 5",
+"mods": [
+"super"
+],
+"code": 6,
+"key": "5"
+},
+{
+"title": "Move window to workspace 5",
+"mods": [
+"super",
+"shift"
+],
+"code": 6,
+"key": "5"
+},
+{
+"title": "Move window silently to workspace 5",
+"mods": [
+"super",
+"alt",
+"shift"
+],
+"code": 6,
+"key": "5"
+},
+{
+"title": "Switch to workspace 6",
+"mods": [
+"super"
+],
+"code": 7,
+"key": "6"
+},
+{
+"title": "Move window to workspace 6",
+"mods": [
+"super",
+"shift"
+],
+"code": 7,
+"key": "6"
+},
+{
+"title": "Move window silently to workspace 6",
+"mods": [
+"super",
+"alt",
+"shift"
+],
+"code": 7,
+"key": "6"
+},
+{
+"title": "Switch to workspace 7",
+"mods": [
+"super"
+],
+"code": 8,
+"key": "7"
+},
+{
+"title": "Move window to workspace 7",
+"mods": [
+"super",
+"shift"
+],
+"code": 8,
+"key": "7"
+},
+{
+"title": "Move window silently to workspace 7",
+"mods": [
+"super",
+"alt",
+"shift"
+],
+"code": 8,
+"key": "7"
+},
+{
+"title": "Switch to workspace 8",
+"mods": [
+"super"
+],
+"code": 9,
+"key": "8"
+},
+{
+"title": "Move window to workspace 8",
+"mods": [
+"super",
+"shift"
+],
+"code": 9,
+"key": "8"
+},
+{
+"title": "Move window silently to workspace 8",
+"mods": [
+"super",
+"alt",
+"shift"
+],
+"code": 9,
+"key": "8"
+},
+{
+"title": "Switch to workspace 9",
+"mods": [
+"super"
+],
+"code": 10,
+"key": "9"
+},
+{
+"title": "Move window to workspace 9",
+"mods": [
+"super",
+"shift"
+],
+"code": 10,
+"key": "9"
+},
+{
+"title": "Move window silently to workspace 9",
+"mods": [
+"super",
+"alt",
+"shift"
+],
+"code": 10,
+"key": "9"
+},
+{
+"title": "Switch to workspace 10",
+"mods": [
+"super"
+],
+"code": 11,
+"key": "0"
+},
+{
+"title": "Move window to workspace 10",
+"mods": [
+"super",
+"shift"
+],
+"code": 11,
+"key": "0"
+},
+{
+"title": "Move window silently to workspace 10",
+"mods": [
+"super",
+"alt",
+"shift"
+],
+"code": 11,
+"key": "0"
+},
+{
+"title": "Toggle scratchpad",
+"mods": [
+"super"
+],
+"code": 31,
+"key": "S"
+},
+{
+"title": "Move window to scratchpad",
+"mods": [
+"super",
+"alt"
+],
+"code": 31,
+"key": "S"
+},
+{
+"title": "Toggle Quake console",
+"mods": [
+"super"
+],
+"code": 41,
+"key": "`"
+},
+{
+"title": "Minimize window to the dock",
+"mods": [
+"super"
+],
+"code": 50,
+"key": "M"
+},
+{
+"title": "Move window to Quake console",
+"mods": [
+"super",
+"shift"
+],
+"code": 41,
+"key": "`"
+},
+{
+"title": "Next workspace",
+"mods": [
+"super"
+],
+"code": 15,
+"key": "Tab"
+},
+{
+"title": "Previous workspace",
+"mods": [
+"super",
+"shift"
+],
+"code": 15,
+"key": "Tab"
+},
+{
+"title": "Former workspace",
+"mods": [
+"super",
+"ctrl"
+],
+"code": 15,
+"key": "Tab"
+},
+{
+"title": "Move workspace to left monitor",
+"mods": [
+"super",
+"alt",
+"shift"
+],
+"code": 105,
+"key": "Left"
+},
+{
+"title": "Move workspace to right monitor",
+"mods": [
+"super",
+"alt",
+"shift"
+],
+"code": 106,
+"key": "Right"
+},
+{
+"title": "Move workspace to up monitor",
+"mods": [
+"super",
+"alt",
+"shift"
+],
+"code": 103,
+"key": "Up"
+},
+{
+"title": "Move workspace to down monitor",
+"mods": [
+"super",
+"alt",
+"shift"
+],
+"code": 108,
+"key": "Down"
+},
+{
+"title": "Move window to left monitor",
+"mods": [
+"super",
+"ctrl",
+"shift"
+],
+"code": 105,
+"key": "Left"
+},
+{
+"title": "Move window to right monitor",
+"mods": [
+"super",
+"ctrl",
+"shift"
+],
+"code": 106,
+"key": "Right"
+},
+{
+"title": "Move window to up monitor",
+"mods": [
+"super",
+"ctrl",
+"shift"
+],
+"code": 103,
+"key": "Up"
+},
+{
+"title": "Move window to down monitor",
+"mods": [
+"super",
+"ctrl",
+"shift"
+],
+"code": 108,
+"key": "Down"
+},
+{
+"title": "Swap window to the left",
+"mods": [
+"super",
+"shift"
+],
+"code": 105,
+"key": "Left"
+},
+{
+"title": "Swap window to the right",
+"mods": [
+"super",
+"shift"
+],
+"code": 106,
+"key": "Right"
+},
+{
+"title": "Swap window up",
+"mods": [
+"super",
+"shift"
+],
+"code": 103,
+"key": "Up"
+},
+{
+"title": "Swap window down",
+"mods": [
+"super",
+"shift"
+],
+"code": 108,
+"key": "Down"
+},
+{
+"title": "Reveal active window on top",
+"mods": [
+"alt",
+"shift"
+],
+"code": 15,
+"key": "Tab"
+},
+{
+"title": "Focus on next window",
+"mods": [
+"alt"
+],
+"code": 15,
+"key": "Tab"
+},
+{
+"title": "Focus on next monitor",
+"mods": [
+"ctrl",
+"alt"
+],
+"code": 15,
+"key": "Tab"
+},
+{
+"title": "Focus on previous monitor",
+"mods": [
+"ctrl",
+"alt",
+"shift"
+],
+"code": 15,
+"key": "Tab"
+},
+{
+"title": "Expand window left",
+"mods": [
+"super"
+],
+"code": 12,
+"key": "-"
+},
+{
+"title": "Shrink window left",
+"mods": [
+"super"
+],
+"code": 13,
+"key": "="
+},
+{
+"title": "Shrink window up",
+"mods": [
+"super",
+"shift"
+],
+"code": 12,
+"key": "-"
+},
+{
+"title": "Expand window down",
+"mods": [
+"super",
+"shift"
+],
+"code": 13,
+"key": "="
+},
+{
+"title": "Expand window left a little",
+"mods": [
+"super",
+"alt"
+],
+"code": 12,
+"key": "-"
+},
+{
+"title": "Shrink window left a little",
+"mods": [
+"super",
+"alt"
+],
+"code": 13,
+"key": "="
+},
+{
+"title": "Shrink window up a little",
+"mods": [
+"super",
+"alt",
+"shift"
+],
+"code": 12,
+"key": "-"
+},
+{
+"title": "Expand window down a little",
+"mods": [
+"super",
+"alt",
+"shift"
+],
+"code": 13,
+"key": "="
+},
+{
+"title": "Expand window left a lot",
+"mods": [
+"super",
+"ctrl"
+],
+"code": 12,
+"key": "-"
+},
+{
+"title": "Shrink window left a lot",
+"mods": [
+"super",
+"ctrl"
+],
+"code": 13,
+"key": "="
+},
+{
+"title": "Shrink window up a lot",
+"mods": [
+"super",
+"ctrl",
+"shift"
+],
+"code": 12,
+"key": "-"
+},
+{
+"title": "Expand window down a lot",
+"mods": [
+"super",
+"ctrl",
+"shift"
+],
+"code": 13,
+"key": "="
+},
+{
+"title": "Toggle window grouping",
+"mods": [
+"super"
+],
+"code": 34,
+"key": "G"
+},
+{
+"title": "Move active window out of group",
+"mods": [
+"super",
+"alt"
+],
+"code": 34,
+"key": "G"
+},
+{
+"title": "Move window to group on left",
+"mods": [
+"super",
+"alt"
+],
+"code": 105,
+"key": "Left"
+},
+{
+"title": "Move window to group on right",
+"mods": [
+"super",
+"alt"
+],
+"code": 106,
+"key": "Right"
+},
+{
+"title": "Move window to group on top",
+"mods": [
+"super",
+"alt"
+],
+"code": 103,
+"key": "Up"
+},
+{
+"title": "Move window to group on bottom",
+"mods": [
+"super",
+"alt"
+],
+"code": 108,
+"key": "Down"
+},
+{
+"title": "Next window in group",
+"mods": [
+"super",
+"alt"
+],
+"code": 15,
+"key": "Tab"
+},
+{
+"title": "Previous window in group",
+"mods": [
+"super",
+"alt",
+"shift"
+],
+"code": 15,
+"key": "Tab"
+},
+{
+"title": "Move grouped window focus left",
+"mods": [
+"super",
+"ctrl"
+],
+"code": 105,
+"key": "Left"
+},
+{
+"title": "Move grouped window focus right",
+"mods": [
+"super",
+"ctrl"
+],
+"code": 106,
+"key": "Right"
+},
+{
+"title": "Switch to group window 1",
+"mods": [
+"super",
+"alt"
+],
+"code": 2,
+"key": "1"
+},
+{
+"title": "Switch to group window 2",
+"mods": [
+"super",
+"alt"
+],
+"code": 3,
+"key": "2"
+},
+{
+"title": "Switch to group window 3",
+"mods": [
+"super",
+"alt"
+],
+"code": 4,
+"key": "3"
+},
+{
+"title": "Switch to group window 4",
+"mods": [
+"super",
+"alt"
+],
+"code": 5,
+"key": "4"
+},
+{
+"title": "Switch to group window 5",
+"mods": [
+"super",
+"alt"
+],
+"code": 6,
+"key": "5"
+},
+{
+"title": "Monitor scaling up",
+"mods": [
+"super"
+],
+"code": 53,
+"key": "/"
+},
+{
+"title": "Monitor scaling down",
+"mods": [
+"super",
+"alt"
+],
+"code": 53,
+"key": "/"
+},
+{
+"title": "Omarchy menu",
+"mods": [
+"super"
+],
+"code": 57,
+"key": "Space"
+},
+{
+"title": "Apps",
+"mods": [
+"super",
+"alt"
+],
+"code": 57,
+"key": "Space"
+},
+{
+"title": "Emojis",
+"mods": [
+"super",
+"ctrl"
+],
+"code": 18,
+"key": "E"
+},
+{
+"title": "Capture menu",
+"mods": [
+"super",
+"ctrl"
+],
+"code": 46,
+"key": "C"
+},
+{
+"title": "Toggle menu",
+"mods": [
+"super",
+"ctrl"
+],
+"code": 24,
+"key": "O"
+},
+{
+"title": "Hardware menu",
+"mods": [
+"super",
+"ctrl"
+],
+"code": 35,
+"key": "H"
+},
+{
+"title": "System menu",
+"mods": [
+"super"
+],
+"code": 1,
+"key": "Escape"
+},
+{
+"title": "Keybindings",
+"mods": [
+"super"
+],
+"code": 37,
+"key": "K"
+},
+{
+"title": "Tmux keybindings",
+"mods": [
+"super",
+"alt"
+],
+"code": 37,
+"key": "K"
+},
+{
+"title": "Herdr keybindings",
+"mods": [
+"super",
+"ctrl"
+],
+"code": 37,
+"key": "K"
+},
+{
+"title": "Toggle top bar",
+"mods": [
+"super",
+"shift"
+],
+"code": 57,
+"key": "Space"
+},
+{
+"title": "Background switcher",
+"mods": [
+"super",
+"ctrl"
+],
+"code": 57,
+"key": "Space"
+},
+{
+"title": "Background switcher",
+"mods": [
+"super",
+"ctrl"
+],
+"code": 17,
+"key": "W"
+},
+{
+"title": "Theme menu",
+"mods": [
+"super",
+"ctrl",
+"shift"
+],
+"code": 57,
+"key": "Space"
+},
+{
+"title": "Theme menu",
+"mods": [
+"super",
+"ctrl"
+],
+"code": 20,
+"key": "T"
+},
+{
+"title": "Toggle transparency on a window",
+"mods": [
+"super"
+],
+"code": 14,
+"key": "Backspace"
+},
+{
+"title": "Toggle window gaps",
+"mods": [
+"super",
+"shift"
+],
+"code": 14,
+"key": "Backspace"
+},
+{
+"title": "Toggle single-window square aspect",
+"mods": [
+"super",
+"ctrl"
+],
+"code": 14,
+"key": "Backspace"
+},
+{
+"title": "Toggle full screen desktop",
+"mods": [
+"super",
+"ctrl",
+"alt"
+],
+"code": 33,
+"key": "F"
+},
+{
+"title": "Dismiss, invoke, or focus last notification",
+"mods": [
+"super"
+],
+"code": 51,
+"key": ","
+},
+{
+"title": "Dismiss all notifications",
+"mods": [
+"super",
+"shift"
+],
+"code": 51,
+"key": ","
+},
+{
+"title": "Control notifications with the keyboard",
+"mods": [
+"super",
+"ctrl"
+],
+"code": 51,
+"key": ","
+},
+{
+"title": "Dismiss last notification",
+"mods": [
+"super",
+"alt"
+],
+"code": 51,
+"key": ","
+},
+{
+"title": "Open notification history",
+"mods": [
+"super",
+"alt",
+"shift"
+],
+"code": 51,
+"key": ","
+},
+{
+"title": "Toggle silencing notifications",
+"mods": [
+"super",
+"ctrl",
+"alt"
+],
+"code": 51,
+"key": ","
+},
+{
+"title": "Toggle locking on idle",
+"mods": [
+"super",
+"ctrl"
+],
+"code": 23,
+"key": "I"
+},
+{
+"title": "Toggle laptop display",
+"mods": [
+"super",
+"ctrl"
+],
+"code": 111,
+"key": "Delete"
+},
+{
+"title": "Toggle laptop display mirroring",
+"mods": [
+"super",
+"ctrl",
+"alt"
+],
+"code": 111,
+"key": "Delete"
+},
+{
+"title": "Screenshot",
+"mods": [],
+"code": 99,
+"key": "Print"
+},
+{
+"title": "Screenshot",
+"mods": [
+"super",
+"ctrl",
+"alt"
+],
+"code": 46,
+"key": "C"
+},
+{
+"title": "Screenrecording with no audio",
+"mods": [
+"super",
+"ctrl",
+"alt",
+"shift"
+],
+"code": 46,
+"key": "C"
+},
+{
+"title": "Screenrecording",
+"mods": [
+"alt"
+],
+"code": 99,
+"key": "Print"
+},
+{
+"title": "Make webcam overlay smaller",
+"mods": [
+"super",
+"alt"
+],
+"code": 26,
+"key": "["
+},
+{
+"title": "Make webcam overlay larger",
+"mods": [
+"super",
+"alt"
+],
+"code": 27,
+"key": "]"
+},
+{
+"title": "Color picker",
+"mods": [
+"super"
+],
+"code": 99,
+"key": "Print"
+},
+{
+"title": "Extract text (OCR) from screenshot",
+"mods": [
+"super",
+"ctrl"
+],
+"code": 99,
+"key": "Print"
+},
+{
+"title": "Share",
+"mods": [
+"super",
+"ctrl"
+],
+"code": 31,
+"key": "S"
+},
+{
+"title": "Transcode",
+"mods": [
+"super",
+"ctrl"
+],
+"code": 52,
+"key": "."
+},
+{
+"title": "Set reminder",
+"mods": [
+"super",
+"ctrl"
+],
+"code": 19,
+"key": "R"
+},
+{
+"title": "Show reminders",
+"mods": [
+"super",
+"ctrl",
+"alt"
+],
+"code": 19,
+"key": "R"
+},
+{
+"title": "Clear reminders",
+"mods": [
+"super",
+"ctrl",
+"shift"
+],
+"code": 19,
+"key": "R"
+},
+{
+"title": "Show time",
+"mods": [
+"super",
+"ctrl",
+"alt"
+],
+"code": 20,
+"key": "T"
+},
+{
+"title": "Show battery remaining",
+"mods": [
+"super",
+"ctrl",
+"alt"
+],
+"code": 48,
+"key": "B"
+},
+{
+"title": "Toggle weather",
+"mods": [
+"super",
+"ctrl",
+"alt"
+],
+"code": 17,
+"key": "W"
+},
+{
+"title": "Agent",
+"mods": [
+"super",
+"ctrl",
+"shift"
+],
+"code": 30,
+"key": "A"
+},
+{
+"title": "Audio",
+"mods": [
+"super",
+"ctrl"
+],
+"code": 30,
+"key": "A"
+},
+{
+"title": "Bluetooth",
+"mods": [
+"super",
+"ctrl"
+],
+"code": 48,
+"key": "B"
+},
+{
+"title": "Display",
+"mods": [
+"super",
+"ctrl"
+],
+"code": 32,
+"key": "D"
+},
+{
+"title": "Calendar",
+"mods": [
+"super",
+"ctrl",
+"alt"
+],
+"code": 32,
+"key": "D"
+},
+{
+"title": "World clock",
+"mods": [
+"super",
+"ctrl",
+"alt"
+],
+"code": 18,
+"key": "E"
+},
+{
+"title": "Network",
+"mods": [
+"super",
+"ctrl"
+],
+"code": 49,
+"key": "N"
+},
+{
+"title": "Power",
+"mods": [
+"super",
+"ctrl"
+],
+"code": 25,
+"key": "P"
+},
+{
+"title": "Agents",
+"mods": [
+"super",
+"ctrl"
+],
+"code": 45,
+"key": "X"
+},
+{
+"title": "Activity",
+"mods": [
+"super",
+"shift"
+],
+"code": 20,
+"key": "T"
+},
+{
+"title": "Bar panel 1",
+"mods": [
+"super",
+"ctrl"
+],
+"code": 2,
+"key": "1"
+},
+{
+"title": "Bar panel 2",
+"mods": [
+"super",
+"ctrl"
+],
+"code": 3,
+"key": "2"
+},
+{
+"title": "Bar panel 3",
+"mods": [
+"super",
+"ctrl"
+],
+"code": 4,
+"key": "3"
+},
+{
+"title": "Bar panel 4",
+"mods": [
+"super",
+"ctrl"
+],
+"code": 5,
+"key": "4"
+},
+{
+"title": "Bar panel 5",
+"mods": [
+"super",
+"ctrl"
+],
+"code": 6,
+"key": "5"
+},
+{
+"title": "Bar panel 6",
+"mods": [
+"super",
+"ctrl"
+],
+"code": 7,
+"key": "6"
+},
+{
+"title": "Bar panel 7",
+"mods": [
+"super",
+"ctrl"
+],
+"code": 8,
+"key": "7"
+},
+{
+"title": "Bar panel 8",
+"mods": [
+"super",
+"ctrl"
+],
+"code": 9,
+"key": "8"
+},
+{
+"title": "Bar panel 9",
+"mods": [
+"super",
+"ctrl"
+],
+"code": 10,
+"key": "9"
+},
+{
+"title": "Zoom in",
+"mods": [
+"super",
+"ctrl"
+],
+"code": 44,
+"key": "Z"
+},
+{
+"title": "Reset zoom",
+"mods": [
+"super",
+"ctrl",
+"alt"
+],
+"code": 44,
+"key": "Z"
+},
+{
+"title": "Lock system",
+"mods": [
+"super",
+"ctrl"
+],
+"code": 38,
+"key": "L"
+},
+{
+"title": "Toggle dictation",
+"mods": [
+"alt"
+],
+"code": 57,
+"key": "Space"
+},
+{
+"title": "Terminal",
+"mods": [
+"super"
+],
+"code": 28,
+"key": "Return"
+},
+{
+"title": "Browser",
+"mods": [
+"super",
+"shift"
+],
+"code": 28,
+"key": "Return"
+},
+{
+"title": "File manager",
+"mods": [
+"super",
+"shift"
+],
+"code": 33,
+"key": "F"
+},
+{
+"title": "File manager (cwd)",
+"mods": [
+"super",
+"alt",
+"shift"
+],
+"code": 33,
+"key": "F"
+},
+{
+"title": "Browser",
+"mods": [
+"super",
+"shift"
+],
+"code": 48,
+"key": "B"
+},
+{
+"title": "Browser (private)",
+"mods": [
+"super",
+"alt",
+"shift"
+],
+"code": 48,
+"key": "B"
+},
+{
+"title": "Editor",
+"mods": [
+"super",
+"shift"
+],
+"code": 49,
+"key": "N"
+},
+{
+"title": "Tmux",
+"mods": [
+"super",
+"alt"
+],
+"code": 28,
+"key": "Return"
+},
+{
+"title": "Herdr",
+"mods": [
+"super",
+"ctrl"
+],
+"code": 28,
+"key": "Return"
+},
+{
+"title": "Calculator",
+"mods": [
+"super",
+"shift"
+],
+"code": 16,
+"key": "Q"
+},
+{
+"title": "Music TUI",
+"mods": [
+"super",
+"alt",
+"shift"
+],
+"code": 50,
+"key": "M"
+},
+{
+"title": "Obsidian",
+"mods": [
+"super",
+"shift"
+],
+"code": 24,
+"key": "O"
+},
+{
+"title": "Omawrite",
+"mods": [
+"super",
+"shift"
+],
+"code": 17,
+"key": "W"
+},
+{
+"title": "Passwords",
+"mods": [
+"super",
+"shift"
+],
+"code": 53,
+"key": "/"
+},
+{
+"title": "Music",
+"mods": [
+"super",
+"shift"
+],
+"code": 50,
+"key": "M"
+},
+{
+"title": "Signal",
+"mods": [
+"super",
+"shift"
+],
+"code": 34,
+"key": "G"
+},
+{
+"title": "ChatGPT",
+"mods": [
+"super",
+"shift"
+],
+"code": 30,
+"key": "A"
+},
+{
+"title": "Grok",
+"mods": [
+"super",
+"alt",
+"shift"
+],
+"code": 30,
+"key": "A"
+},
+{
+"title": "Calendar",
+"mods": [
+"super",
+"shift"
+],
+"code": 46,
+"key": "C"
+},
+{
+"title": "Email",
+"mods": [
+"super",
+"shift"
+],
+"code": 18,
+"key": "E"
+},
+{
+"title": "New email",
+"mods": [
+"super",
+"alt",
+"shift"
+],
+"code": 18,
+"key": "E"
+},
+{
+"title": "YouTube",
+"mods": [
+"super",
+"shift"
+],
+"code": 21,
+"key": "Y"
+},
+{
+"title": "WhatsApp",
+"mods": [
+"super",
+"alt",
+"shift"
+],
+"code": 34,
+"key": "G"
+},
+{
+"title": "Google Messages",
+"mods": [
+"super",
+"ctrl",
+"shift"
+],
+"code": 34,
+"key": "G"
+},
+{
+"title": "Google Photos",
+"mods": [
+"super",
+"shift"
+],
+"code": 25,
+"key": "P"
+},
+{
+"title": "Google Maps",
+"mods": [
+"super",
+"shift"
+],
+"code": 31,
+"key": "S"
+},
+{
+"title": "X",
+"mods": [
+"super",
+"shift"
+],
+"code": 45,
+"key": "X"
+},
+{
+"title": "X Post",
+"mods": [
+"super",
+"alt",
+"shift"
+],
+"code": 45,
+"key": "X"
+}
+]

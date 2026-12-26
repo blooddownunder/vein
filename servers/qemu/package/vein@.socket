@@ -1,0 +1,18 @@
+[Unit]
+Description=Vein display for VM %i
+Before=pve-guests.service libvirt-guests.service
+
+[Socket]
+ListenStream=/run/vein/%i/gpu.sock
+ListenStream=/run/vein/%i/keyboard.sock
+ListenStream=/run/vein/%i/tablet.sock
+ListenStream=/run/vein/%i/sound.sock
+ListenStream=/run/vein/%i/clip.sock
+ListenFIFO=/run/vein/%i/wave.fifo
+# QEMU runs as root on Proxmox, and in this group under libvirt.
+SocketGroup=kvm
+SocketMode=0660
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

@@ -1,0 +1,10 @@
+#!/bin/sh
+set -e
+[ ! -d /run/systemd/system ] || systemctl daemon-reload
+case "$1" in
+remove | purge)
+    own=/etc/apparmor.d/local/abstractions/libvirt-qemu
+    [ ! -f $own ] || sed -i '/# vein$/d' $own
+    ;;
+esac
+[ "$1" != purge ] || rm -rf /etc/vein /var/lib/vein

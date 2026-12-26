@@ -1,0 +1,13 @@
+[Unit]
+Description=Clipboard for Vein
+PartOf=graphical-session.target
+After=graphical-session.target
+ConditionPathExists=/dev/virtio-ports/vein.clip.0
+
+[Service]
+ExecStart=/usr/local/bin/vein-agent
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

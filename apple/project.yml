@@ -1,0 +1,131 @@
+name: Vein
+options:
+  bundleIdPrefix: co.upcastr
+  deploymentTarget: { iOS: "26.0", macOS: "15.0" }
+settings:
+  base:
+    DEVELOPMENT_TEAM: "${VEIN_TEAM}"
+    CODE_SIGN_STYLE: Automatic
+    SWIFT_VERSION: "5.0"
+    CLANG_WARN_COMMA: NO
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  Vein:
+    type: application
+    platform: iOS
+    sources:
+      - { path: ../clients/ios, excludes: [UITests] }
+      - ../libs/client
+      - ../libs/apple
+      - ../assets/fonts
+    dependencies: [{ sdk: VideoToolbox.framework }, { sdk: CoreMedia.framework }, { sdk: CoreVideo.framework }]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: co.upcastr.vein
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_OBJC_BRIDGING_HEADER: ../libs/apple/Bridging.h
+        HEADER_SEARCH_PATHS: ["$(SRCROOT)/lib", "$(SRCROOT)/../libs/client", "$(SRCROOT)/../libs/common"]
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        GCC_OPTIMIZATION_LEVEL[config=Debug]: "2"
+        "OTHER_LDFLAGS[sdk=iphoneos*]": "$(SRCROOT)/lib/libvein_core-ios.a"
+        "OTHER_LDFLAGS[sdk=iphonesimulator*]": "$(SRCROOT)/lib/libvein_core-sim.a"
+        "ARCHS[sdk=iphonesimulator*]": arm64
+    info:
+      path: gen/ios.plist
+      properties:
+        CFBundleDisplayName: Vein
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleURLTypes: [{ CFBundleURLName: co.upcastr.vein.pair, CFBundleURLSchemes: [vein] }]
+        UILaunchScreen: { UIColorName: Ground }
+        UIUserInterfaceStyle: Dark
+        NSLocalNetworkUsageDescription: Vein connects to your virtual machines on this network.
+        VeinHost: "${VEIN_HOST}"
+        VeinName: "${VEIN_NAME}"
+        CADisableMinimumFrameDurationOnPhone: true
+        ITSAppUsesNonExemptEncryption: false
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+  VeinMac:
+    type: application
+    platform: macOS
+    sources:
+      - ../clients/macos
+      - ../libs/client
+      - ../libs/apple
+      - ../assets/fonts
+    dependencies: [{ sdk: VideoToolbox.framework }, { sdk: CoreMedia.framework }, { sdk: CoreVideo.framework }, { sdk: Carbon.framework }]
+    settings:
+      base:
+        PRODUCT_NAME: Vein
+        PRODUCT_BUNDLE_IDENTIFIER: co.upcastr.vein.mac
+        SWIFT_OBJC_BRIDGING_HEADER: ../libs/apple/Bridging.h
+        HEADER_SEARCH_PATHS: ["$(SRCROOT)/lib", "$(SRCROOT)/../libs/client", "$(SRCROOT)/../libs/common"]
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        GCC_OPTIMIZATION_LEVEL[config=Debug]: "2"
+        OTHER_LDFLAGS: "$(SRCROOT)/../build/libvein_core.a"
+        ARCHS: arm64
+        ENABLE_HARDENED_RUNTIME: YES
+    info:
+      path: gen/macos.plist
+      properties:
+        CFBundleDisplayName: Vein
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleURLTypes: [{ CFBundleURLName: co.upcastr.vein.pair, CFBundleURLSchemes: [vein] }]
+        LSApplicationCategoryType: public.app-category.utilities
+        NSLocalNetworkUsageDescription: Vein connects to your virtual machines on this network.
+        VeinHost: "${VEIN_HOST}"
+        VeinName: "${VEIN_NAME}"
+  VeinServer:
+    type: application
+    platform: macOS
+    sources:
+      - { path: ../servers/macos, excludes: ["**/*.h", "**/*.md"] }
+      - ../libs/client/Crypto.swift
+      - ../libs/apple/Blood.metal
+      - ../libs/apple/BloodTheme.swift
+      - ../libs/apple/Resources
+      - ../assets/fonts
+      - ../clients/macos/Assets.xcassets
+      - { path: ../libs/server, includes: [server.c, plat.c, nv12.c, videnc_vt.c] }
+      - ../libs/common/seal_sys.c
+    dependencies: [{ sdk: VideoToolbox.framework }, { sdk: CoreMedia.framework }, { sdk: CoreVideo.framework }, { sdk: ScreenCaptureKit.framework }, { sdk: IOKit.framework }]
+    settings:
+      base:
+        PRODUCT_NAME: Vein Server
+        PRODUCT_BUNDLE_IDENTIFIER: co.upcastr.vein.server
+        SWIFT_OBJC_BRIDGING_HEADER: ../servers/macos/app/Bridging.h
+        HEADER_SEARCH_PATHS: ["$(SRCROOT)/lib", "$(SRCROOT)/../servers/macos", "$(SRCROOT)/../libs/server", "$(SRCROOT)/../libs/common"]
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        CLANG_ENABLE_OBJC_ARC: YES
+        GCC_OPTIMIZATION_LEVEL[config=Debug]: "2"
+        OTHER_LDFLAGS: "$(SRCROOT)/../build/libvein_core.a"
+        ARCHS: arm64
+        ENABLE_HARDENED_RUNTIME: YES
+    info:
+      path: gen/server.plist
+      properties:
+        CFBundleDisplayName: Vein Server
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSApplicationCategoryType: public.app-category.utilities
+        LSUIElement: true
+        NSLocalNetworkUsageDescription: Vein Server lets your own devices see and control this Mac over your network.
+  VeinUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [../clients/ios/UITests]
+    dependencies: [{ target: Vein }]
+    settings: { base: { GENERATE_INFOPLIST_FILE: YES, PRODUCT_BUNDLE_IDENTIFIER: co.upcastr.vein.uitests } }
+schemes:
+  Vein:
+    build: { targets: { Vein: all, VeinUITests: [test] } }
+    test: { targets: [VeinUITests] }
+  VeinMac:
+    build: { targets: { VeinMac: all } }
+  VeinServer:
+    build: { targets: { VeinServer: all } }

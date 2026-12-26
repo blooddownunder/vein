@@ -1,0 +1,104 @@
+# Vein
+
+A fast remote display, from [Blood Down Under](https://blooddownunder.dev/vein/). Text arrives exact to the pixel, film plays as video, and sound and clipboard come along. The codec is written in [Blood](https://github.com/anomalyco/blood); the servers are C and the apps are Swift.
+
+**Status: preview.** Use it on networks you trust: the encryption handshake has had no outside review yet. What is tested and what is not: [docs/STATUS.md](docs/STATUS.md).
+
+## What is here
+
+| Folder | What |
+|---|---|
+| [`servers/qemu`](servers/qemu) | Display for QEMU VMs on Proxmox VE and libvirt, with nothing to install in the guest |
+| [`servers/windows`](servers/windows) | Shares a Windows PC |
+| [`servers/linux`](servers/linux) | Shares a Linux desktop: Hyprland, Sway, GNOME, KDE Plasma |
+| [`servers/macos`](servers/macos) | Shares a Mac |
+| [`clients/ios`](clients/ios) | iPhone app |
+| [`clients/macos`](clients/macos) | Mac app |
+| [`clients/cli`](clients/cli) | Command-line client for Linux and Mac |
+| `libs/codec` | The tile codec, in Blood |
+| `libs/common` | Wire format and encryption, used by both ends |
+| `libs/server` | Everything a server does that does not depend on the system |
+| `libs/client` | The same for clients |
+| `libs/apple` | Swift code that the Apple apps share |
+| [`apple`](apple) | The Xcode project and its scripts |
+| `assets`, `third_party` | Fonts; other people's code, unchanged |
+| `tests`, `tools` | Tests and measurements; packages and development VMs |
+| `docs` | The protocol, and the state of each part |
+
+## Quick start
+
+- **A VM on Proxmox VE or libvirt:** [servers/qemu](servers/qemu)
+- **A Windows PC, Linux desktop or Mac:** [servers/windows](servers/windows), [servers/linux](servers/linux), [servers/macos](servers/macos)
+
+Then show the pairing code on that computer and read it with the iPhone's camera, or copy the key to a Mac. There are no ready-made downloads yet.
+
+## Build
+
+You need Blood 0.0.22 and a C compiler. On Linux also the development files of OpenSSL and, for the command-line client, SDL 2.
+
+```sh
+./build.sh codec      # first
+./build.sh qemu       # or linux, cli, drive, ios
+```
+
+`./build.sh help` lists the parts. Windows and the Apple apps have their own steps, in their folders. The processor needs AVX2 on x86-64.
+
+## How it works
+
+SPICE is slow because QEMU hands it new pixels on a 30 ms timer, so it cannot pass 33 frames/s. Vein does not use that path.
+
+1. `veind` is the guest's GPU. Stock QEMU gives the virtual GPU to it over `vhost-user`, so no QEMU or libvirt patch is needed.
+2. It maps the guest framebuffer and reads it in place. There is no capture copy.
+3. The Blood core finds the 16x16 tiles that changed and packs each one so that it fits in one UDP packet.
+4. A lost packet costs only its own tiles. The server resends their current pixels, not the old packet.
+5. The client draws a frame when it arrives, with no vsync wait. It draws the pointer itself, so pointer motion has no network delay.
+
+### Text and video
+
+Tiles are exact, so text stays sharp, but a moving picture in exact tiles can fill a Wi-Fi link. For clients that can decode it, `veind` sends the parts of the screen that keep moving as HEVC video, compressed by a graphics chip through VA-API. It chooses per tile, from what is on screen:
+
+- Photos and film that keep changing become video. Text and still parts stay exact tiles, also beside a playing film.
+- A tile that stops moving is sent again, exact.
+- Moving text stays exact while the link can carry it at 40 frames/s or more. Below that it becomes video until it stops.
+- The resolution never changes. The video bit rate follows the link.
+
+Without a chip that can encode HEVC, or with `--video off`, everything stays in tiles.
+
+### Encryption
+
+Traffic is encrypted (X25519 and a pre-shared key, then AES-256-GCM from OpenSSL). Blood's own cryptography is unaudited, so Vein does not use it.
+
+## Measured against SPICE
+
+Same VM, guest program and machine, 1920x1080, both on loopback. SPICE used its LAN settings (compression and streaming off). The guest draws at most 300 frames/s. Only complete frames count.
+
+| Test | SPICE | Vein |
+|---|---|---|
+| Small updates | 33 fps | 300 fps (test limit) |
+| Full-screen text motion | 31 fps | 300 fps (test limit) |
+| Full-screen photo motion | 31 fps | 286 to 298 fps |
+| Key to pixel, still screen | 16 ms | 0.9 ms |
+| Key to pixel, small updates | 20 ms | 5.5 ms |
+| Key to pixel, text motion | 22 ms | 6.4 ms |
+| Key to pixel, photo motion | 25 ms | 7.8 to 16.6 ms |
+
+Ryzen 9 9950X with other VMs running, 4 encoder threads, two runs each. A real network and screen set lower limits.
+
+## Limits
+
+- The panel sets what you see: a 120 Hz screen shows 120 frames/s. More frames still cut delay.
+- Lossless 1080p text motion is about 5 Mb per frame, and noisy photo motion about 14 Mb. On 1 Gb/s that is roughly 190 and 65 frames/s.
+- Without video, when a full link holds motion below 60 frames/s, tiles that keep changing go lossy if that is faster. They return to exact pixels when motion stops.
+- No 3D acceleration, passed-through GPU, microphone, USB redirection, second screen or live resize yet.
+- One client at a time. A new client with the key takes over.
+- Blood is pre-alpha. The build is tied to 0.0.22.
+
+## Tests
+
+`(cd core && blood test)` runs the codec tests. `tests/bench_vein.sh rect 1920x1080` and `tests/bench_spice.sh rect 1920x1080` run the comparison after `tests/mkinitrd.sh`. `LINK="2 200 1000"` before the first adds 2% loss, 200 us delay and a 1 Gb/s limit.
+
+The wire format is in [docs/PROTOCOL.md](docs/PROTOCOL.md).
+
+## Contributing and licence
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md). MIT, Copyright (c) 2026 Upcastr. Other works in it: [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

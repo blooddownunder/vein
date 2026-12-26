@@ -1,0 +1,93 @@
+#!/usr/bin/python3
+"""Shares the clipboard of a Wayland desktop with Vein. Runs in the VM, as the user who is logged in."""
+import os, struct, subprocess, sys, threading, time
+
+PORT = "/dev/virtio-ports/vein.clip.0"
+TEXT, PNG = 1, 2
+LIMIT = 32 << 20
+last = None  # the clipboard both sides have
+lock = threading.Lock()
+
+
+def paste(*args):
+    return subprocess.run(["wl-paste", *args], stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+
+
+def write_all(fd, data):
+    data = memoryview(data)
+    while data:
+        data = data[os.write(fd, data[:65536]):]
+
+
+def changed(fd):
+    """Sends what was just copied in the VM."""
+    global last
+    types = paste("--list-types").stdout.decode(errors="replace").split("\n")
+    # Password managers mark what must not leave.
+    if any("password" in t.lower() for t in types):
+        return
+    if any(t.startswith("text/plain") or t in ("UTF8_STRING", "STRING", "TEXT") for t in types):
+        kind, data = TEXT, paste("--no-newline", "--type", "text").stdout
+    elif "image/png" in types:
+        kind, data = PNG, paste("--type", "image/png").stdout
+    else:
+        return
+    with lock:
+        if not data or len(data) > LIMIT or (kind, data) == last:
+            return
+        last = (kind, data)
+        write_all(fd, struct.pack("<4sII", b"VCLP", kind, len(data)) + data)
+
+
+def watch(fd):
+    while True:
+        # Prints a line for every change.
+        p = subprocess.Popen(["wl-paste", "--watch", "echo"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+        first = True
+        for _ in p.stdout:
+            # The first line is what was there before.
+            if not first:
+                try:
+                    changed(fd)
+                except (subprocess.TimeoutExpired, UnicodeError):
+                    pass
+            first = False
+        time.sleep(1)
+
+
+def read_exact(fd, n):
+    out = bytearray()
+    while len(out) < n:
+        b = os.read(fd, min(n - len(out), 1 << 20))
+        if b:
+            out += b
+        else:
+            time.sleep(0.5)  # Vein is not running on the host
+    return bytes(out)
+
+
+def main():
+    global last
+    fd = os.open(PORT, os.O_RDWR | os.O_CLOEXEC)
+    write_all(fd, struct.pack("<4sII", b"VCLP", 0, 0))
+    threading.Thread(target=watch, args=(fd,), daemon=True).start()
+    head = b""
+    while True:
+        head += read_exact(fd, 12 - len(head))
+        magic, kind, size = struct.unpack("<4sII", head)
+        if magic != b"VCLP" or size > LIMIT:
+            head = head[1:]
+            continue
+        head = b""
+        data = read_exact(fd, size)
+        if kind not in (TEXT, PNG):
+            continue
+        with lock:
+            last = (kind, data)
+        # wl-copy stays behind to serve the clipboard until something else is copied.
+        subprocess.run(["wl-copy", "--type", "text/plain;charset=utf-8" if kind == TEXT else "image/png"], input=data,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

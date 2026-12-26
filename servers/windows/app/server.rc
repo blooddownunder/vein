@@ -1,0 +1,5 @@
+#include "app_ids.h"
+#define WHAT "Vein server"
+#define FILE "vein-server.exe"
+#include "version.rc"
+IDI_VEIN ICON "vein.ico"

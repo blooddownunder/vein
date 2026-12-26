@@ -1,0 +1,495 @@
+#!/usr/bin/python3
+"""Gives VMs on this host a Vein display. Works with Proxmox VE and libvirt."""
+import argparse, glob, io, json, os, re, shlex, shutil, socket, subprocess, sys, time, urllib.parse
+import xml.etree.ElementTree as ET
+
+VERSION = "@VERSION@"
+ETC, STATE, RUN = "/etc/vein", "/var/lib/vein", "/run/vein"
+QEMU_NS = "http://libvirt.org/schemas/domain/qemu/1.0"
+FIRST_PORT = 4900
+
+
+class Stop(Exception):
+    pass
+
+
+def run(*cmd, text=None):
+    r = subprocess.run(cmd, input=text, capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"})
+    if r.returncode:
+        raise Stop(f"{cmd[0]}: " + re.sub(r"^error: ", "", (r.stderr or r.stdout).strip(), flags=re.M))
+    return r.stdout
+
+
+def write(path, text, mode=0o600):
+    """Replaces a file whole, so that a crash leaves the old or the new one."""
+    fd = os.open(path + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    os.replace(path + ".new", path)
+
+
+# ---------------------------------------------------------------------------
+# What Vein keeps for a VM
+
+def conf_path(vm): return f"{ETC}/{vm}.conf"
+def key_path(vm): return f"{ETC}/{vm}.key"
+def state_path(vm): return f"{STATE}/{vm}.json"
+
+
+def conf_read(vm):
+    c = {}
+    try:
+        for line in open(conf_path(vm)):
+            k, eq, v = line.strip().partition("=")
+            if eq and not k.startswith("#"):
+                c[k] = v.strip().strip('"')
+    except FileNotFoundError:
+        return None
+    return c
+
+
+def conf_write(vm, port, mode, sound, options):
+    write(conf_path(vm), f"""# The Vein display of VM {vm}. Changes count from the next start of the VM.
+# UDP port for clients
+PORT={port}
+# Size and highest frame rate that the VM is offered
+MODE={mode}
+# Sound card: hda (Intel, for Windows), virtio, or auto. After a change here, run: vein attach {vm}
+SOUND={sound}
+# More options: see /usr/lib/vein/veind --help
+OPTIONS="{options}"
+""", 0o644)
+
+
+def known():
+    return sorted((os.path.basename(p)[:-5] for p in glob.glob(f"{ETC}/*.conf")), key=lambda v: (not v.isdigit(), int(v) if v.isdigit() else 0, v))
+
+
+def free_port():
+    taken = {(conf_read(v) or {}).get("PORT") for v in known()}
+    for port in range(FIRST_PORT, FIRST_PORT + 1000):
+        if str(port) in taken:
+            continue
+        with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as s:
+            try:
+                s.bind(("::", port))
+                return port
+            except OSError:
+                continue
+    raise Stop("no free UDP port")
+
+
+def new_key(vm):
+    write(key_path(vm), os.urandom(32).hex() + "\n")
+
+
+def prepare(vm, port=None, mode=None, sound=None, options=None):
+    """Makes the settings, the key and the sockets. Keeps what is there."""
+    c = conf_read(vm) or {}
+    os.makedirs(ETC, 0o700, exist_ok=True)
+    os.makedirs(STATE, 0o700, exist_ok=True)
+    conf_write(vm, port or c.get("PORT") or free_port(), mode or c.get("MODE") or "1920x1080@120", sound or c.get("SOUND") or "auto",
+               options if options is not None else c.get("OPTIONS", ""))
+    if not os.path.exists(key_path(vm)):
+        new_key(vm)
+    run("systemctl", "enable", "--now", f"vein@{vm}.socket")
+
+
+def forget(vm):
+    """Removes all of it. A VM that is running keeps its display until it stops."""
+    subprocess.run(["systemctl", "disable", "--now", f"vein@{vm}.socket"], capture_output=True)
+    subprocess.run(["systemctl", "reset-failed", f"vein@{vm}.socket", f"vein@{vm}.service"], capture_output=True)
+    for p in (conf_path(vm), key_path(vm), state_path(vm)):
+        if os.path.exists(p):
+            os.unlink(p)
+    if os.path.isdir(f"{RUN}/{vm}") and not os.listdir(f"{RUN}/{vm}"):
+        os.rmdir(f"{RUN}/{vm}")
+
+
+def state_read(vm):
+    try:
+        return json.load(open(state_path(vm)))
+    except FileNotFoundError:
+        return {}
+
+
+def devices(vm, windows, emulator="/usr/bin/qemu-system-x86_64"):
+    """The QEMU options for the display."""
+    has = set(re.findall(r'^name "([^"]+)"', run(emulator, "-device", "help"), re.M))
+    if not {"vhost-user-gpu-pci", "vhost-user-input-pci"} <= has:
+        raise Stop("this QEMU cannot use an outside graphics card (vhost-user-gpu). Vein needs QEMU 8.2 or newer")
+    card = (conf_read(vm) or {}).get("SOUND", "auto")
+    a, dev = [], lambda driver, **o: ["-device", json.dumps({"driver": driver, **o}, separators=(",", ":"))]
+    # QEMU picks the slots. It takes devices in this JSON form after all others, so ours never sit where another belongs.
+    parts = [("gpu", "vhost-user-gpu-pci"), ("keyboard", "vhost-user-input-pci"), ("tablet", "vhost-user-input-pci")]
+    if card == "hda" or card == "auto" and (windows or "vhost-user-snd-pci" not in has):
+        # Windows has no driver for virtio sound, and QEMU before 9.0 has no such card.
+        a += ["-audiodev", f"wav,id=vein-wave,path={RUN}/{vm}/wave.fifo,timer-period=5000,out.frequency=48000,out.channels=2,out.format=s16",
+              *dev("ich9-intel-hda", id="vein-hda"), *dev("hda-output", id="vein-hda-out", bus="vein-hda.0", audiodev="vein-wave")]
+    elif "vhost-user-snd-pci" not in has:
+        raise Stop("this QEMU has no virtio sound card. Use --sound hda")
+    else:
+        parts.append(("sound", "vhost-user-snd-pci"))
+    for name, driver in parts:
+        a += ["-chardev", f"socket,id=vein-{name},path={RUN}/{vm}/{name}.sock", *dev(driver, id=f"vein-{name}-dev", chardev=f"vein-{name}")]
+    return a + ["-chardev", f"socket,id=vein-clip,path={RUN}/{vm}/clip.sock", *dev("virtio-serial-pci", id="vein-serial"),
+                *dev("virtserialport", bus="vein-serial.0", chardev="vein-clip", name="vein.clip.0")]
+
+
+# ---------------------------------------------------------------------------
+# Proxmox VE
+
+class Proxmox:
+    name = "Proxmox VE"
+    # Our options stand together, so they can be found among the user's own.
+    OURS = re.compile(r"""\s*(?:-object memory-backend-memfd,id=vein-mem\S*.*?)?(?:-audiodev wav,id=vein-wave,.*?)?-chardev socket,id=vein-gpu,.*"name":"vein\.clip\.0"}'""")
+
+    @staticmethod
+    def config(vm):
+        """The settings for the next start, with changes that still wait for it."""
+        rows = json.loads(run("pvesh", "get", f"/nodes/localhost/qemu/{vm}/pending", "--output-format", "json"))
+        return {r["key"]: str(r["pending"] if "pending" in r else r["value"]) for r in rows if not r.get("delete") and ("pending" in r or "value" in r)}
+
+    def resolve(self, vm):
+        if not vm.isdigit():
+            raise Stop("on Proxmox, give the number of the VM, such as 104")
+        if not os.path.exists(f"/etc/pve/qemu-server/{vm}.conf"):
+            raise Stop(f"there is no VM {vm} on this node" + (" (containers have no display)" if os.path.exists(f"/etc/pve/lxc/{vm}.conf") else ""))
+        return vm
+
+    def vms(self):
+        return {r["vmid"]: (r.get("name", ""), r["status"] == "running") for r in
+                ({**x, "vmid": str(x["vmid"])} for x in json.loads(run("pvesh", "get", "/nodes/localhost/qemu", "--output-format", "json")))}
+
+    def shared_memory(self, vm, c):
+        """The options that let Vein read the VM's memory."""
+        if c.get("hugepages") or any(re.fullmatch(r"virtiofs\d+", k) for k in c):
+            return []  # Proxmox shares it already
+        if c.get("numa", "0") != "0":
+            raise Stop(f"VM {vm} uses NUMA, which Proxmox does not combine with shared memory. Switch NUMA off (Hardware, Processors), or set hugepages")
+        size = re.sub(r"^current=", "", c.get("memory", "512").split(",")[0])
+        # The last one makes a VM whose memory was changed a moment ago start with the old size, instead of not at all.
+        return ["-object", f"memory-backend-memfd,id=vein-mem,size={size}M,share=on", "-machine", "memory-backend=vein-mem", "-m", f"{size}M"]
+
+    def args(self, vm, c):
+        theirs = self.OURS.sub("", c.get("args", "")).strip()
+        return theirs, " ".join(filter(None, [theirs, *self.shared_memory(vm, c), *map(shlex.quote, devices(vm, c.get("ostype", "").startswith("w"), "/usr/bin/kvm"))]))
+
+    def has(self, vm):
+        return "id=vein-gpu," in self.config(vm).get("args", "")
+
+    def attach(self, vm, fresh):
+        c = self.config(vm)
+        if c.get("template") == "1":
+            raise Stop(f"{vm} is a template. Attach Vein to the VMs made from it")
+        if c.get("arch", "x86_64") != "x86_64":
+            raise Stop("Vein needs an x86-64 VM")
+        if "clipboard=vnc" in c.get("vga", ""):
+            print("note: the VNC clipboard goes away with the old display")
+        _, args = self.args(vm, c)
+        if fresh:
+            write(state_path(vm), json.dumps({"vga": c.get("vga")}))
+        run("qm", "set", vm, "--args", args, "--vga", "none")
+        if c.get("bios", "seabios") == "seabios":
+            print("note: this VM starts with SeaBIOS, so you see nothing until its system has loaded. With OVMF (UEFI) you see the start too")
+        try:
+            if re.search(r"^enable:\s*1", open("/etc/pve/firewall/cluster.fw").read(), re.M):
+                print(f"note: the Proxmox firewall is on. Allow UDP {conf_read(vm)['PORT']} to this node (Datacenter or node, Firewall)")
+        except FileNotFoundError:
+            pass
+
+    def detach(self, vm):
+        c = self.config(vm)
+        theirs, vga = self.OURS.sub("", c.get("args", "")).strip(), state_read(vm).get("vga")
+        sets, drops = [], []
+        if theirs: sets += ["--args", theirs]
+        elif "args" in c: drops.append("args")
+        if c.get("vga") == "none":
+            if vga: sets += ["--vga", vga]
+            else: drops.append("vga")
+        if sets or drops:
+            run("qm", "set", vm, *sets, *(["--delete", ",".join(drops)] if drops else []))
+
+    restart = "Shut the VM down and start it again (a reboot from the Proxmox menu does it too; one inside the VM does not)."
+
+    def sync(self):
+        """Runs all the time: follows memory changes, clones, restored backups and deleted VMs."""
+        seen, gone = {}, {}
+        while True:
+            for path in glob.glob("/etc/pve/qemu-server/*.conf"):
+                vm = os.path.basename(path)[:-5]
+                try:
+                    now = os.stat(path).st_mtime_ns, conf_read(vm) is not None
+                    if seen.get(vm) == now:
+                        continue
+                    text = open(path).read()
+                    if "id=vein-gpu," in text:
+                        lock = re.search(r"^lock: (\S+)", text, re.M)
+                        if lock: continue  # a clone, a backup or a snapshot is at work; look again soon
+                        self.follow(vm)
+                    seen[vm] = now
+                except FileNotFoundError:
+                    pass
+                except Stop as e:
+                    # Try again soon, but say it once.
+                    if seen.get(vm) != str(e):
+                        print(f"VM {vm}: {e}", flush=True)
+                    seen[vm] = str(e)
+            # Without this file the cluster file system is not there, and every VM would look deleted.
+            if os.path.exists("/etc/pve/.version"):
+                here = {os.path.basename(p)[:-5] for p in glob.glob("/etc/pve/nodes/*/qemu-server/*.conf")}
+                for vm in filter(str.isdigit, known()):
+                    gone[vm] = 0 if vm in here else gone.get(vm, 0) + 1
+                    if gone[vm] > 20:
+                        print(f"VM {vm} is gone; removing its key", flush=True)
+                        forget(vm)
+            time.sleep(3)
+
+    def follow(self, vm):
+        c = self.config(vm)
+        if "id=vein-gpu," not in c.get("args", "") or c.get("template") == "1":
+            return
+        if conf_read(vm) is None:
+            # A clone, a restored backup, or a VM from another node: it needs a key and a port of its own.
+            old = re.search(rf"path={RUN}/([^/]+)/gpu", c["args"])
+            was = state_read(old[1]) if old and old[1] != vm else {}
+            prepare(vm, mode=(conf_read(old[1]) or {}).get("MODE") if old else None)
+            write(state_path(vm), json.dumps({"vga": was.get("vga")}))
+            print(f"VM {vm} came with a Vein display; gave it its own key and port {conf_read(vm)['PORT']}", flush=True)
+        _, args = self.args(vm, c)
+        if args != c["args"]:
+            run("qm", "set", vm, "--args", args)
+            print(f"VM {vm}: display settings follow its changes", flush=True)
+
+
+# ---------------------------------------------------------------------------
+# libvirt
+
+class Libvirt:
+    name = "libvirt"
+    restart = "Shut the VM down and start it again (a reboot inside the VM is not enough)."
+
+    @staticmethod
+    def virsh(*a, text=None): return run("virsh", "-q", "-c", "qemu:///system", *a, text=text)
+
+    def resolve(self, vm):
+        uuid = self.virsh("domuuid", vm).strip()
+        name = self.virsh("domname", uuid).strip()
+        return name if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name) else uuid
+
+    def vms(self):
+        on = set(self.virsh("list", "--name").split("\n"))
+        out = {}
+        for n in filter(None, self.virsh("list", "--all", "--name").split("\n")):
+            out[self.resolve(n)] = (n, n in on)
+        return out
+
+    def xml(self, vm):
+        text = self.virsh("dumpxml", "--inactive", "--security-info", vm)
+        for _, (prefix, uri) in ET.iterparse(io.StringIO(text), ["start-ns"]):
+            if prefix: ET.register_namespace(prefix, uri)
+        ET.register_namespace("qemu", QEMU_NS)
+        return ET.fromstring(text)
+
+    def define(self, root):
+        ET.indent(root)
+        t = f"{STATE}/.define.xml"
+        write(t, ET.tostring(root, encoding="unicode"))
+        try: self.virsh("define", "--validate", t)
+        finally: os.unlink(t)
+
+    @staticmethod
+    def strip(root):
+        """Takes our options out of the VM's own ones. Returns whether there were any."""
+        line = root.find(f"{{{QEMU_NS}}}commandline")
+        if line is None: return False
+        args, found, i = [x for x in line if x.tag == f"{{{QEMU_NS}}}arg"], False, 0
+        while i + 1 < len(args):
+            if RUN + "/" in args[i + 1].get("value", "") or "vein-" in args[i + 1].get("value", ""):
+                found = True
+                line.remove(args[i]); line.remove(args[i + 1])
+                i += 1
+            i += 1
+        if not len(line): root.remove(line)
+        return found
+
+    @staticmethod
+    def windows(root):
+        """Whether the guest is Windows: virt-install and virt-manager note the system; others switch on Hyper-V features for it."""
+        ids = [e.get("id", "") for e in root.iter() if e.tag.endswith("}os") and "libosinfo" in e.tag]
+        return any("microsoft.com" in i for i in ids) if ids else root.find("features/hyperv") is not None
+
+    def has(self, vm):
+        return self.strip(self.xml(vm))
+
+    def attach(self, vm, fresh):
+        root = self.xml(vm)
+        if root.find("os/type").get("arch") != "x86_64":
+            raise Stop("Vein needs an x86-64 VM")
+        self.strip(root)
+        dev = root.find("devices")
+        mem = root.find("memoryBacking")
+        if fresh:
+            write(state_path(vm), json.dumps({"video": [ET.tostring(v, encoding="unicode") for v in dev.findall("video")],
+                                              "memoryBacking": None if mem is None else ET.tostring(mem, encoding="unicode")}))
+        for v in dev.findall("video"): dev.remove(v)
+        ET.SubElement(ET.SubElement(dev, "video"), "model", type="none")
+        # Vein reads the picture from the VM's memory, so that must be shared.
+        if mem is None:
+            mem = ET.Element("memoryBacking")
+            root.insert(list(root).index(root.find("vcpu")), mem)
+        for tag, key, value in (("source", "type", "memfd"), ("access", "mode", "shared")):
+            e = mem.find(tag)
+            if e is None: e = ET.SubElement(mem, tag)
+            if tag == "access" or e.get(key) != "file": e.set(key, value)
+        line = root.find(f"{{{QEMU_NS}}}commandline")
+        if line is None: line = ET.SubElement(root, f"{{{QEMU_NS}}}commandline")
+        for a in devices(vm, self.windows(root), root.findtext("devices/emulator")): ET.SubElement(line, f"{{{QEMU_NS}}}arg", value=a)
+        self.define(root)
+        if root.find("os/loader") is None and root.find("os").get("firmware") != "efi":
+            print("note: this VM starts with a BIOS, so you see nothing until its system has loaded. With UEFI you see the start too")
+
+    def detach(self, vm):
+        root, s = self.xml(vm), state_read(vm)
+        self.strip(root)
+        dev = root.find("devices")
+        none = [v for v in dev.findall("video") if v.find("model").get("type") == "none"]
+        if none:
+            for v in none: dev.remove(v)
+            for v in s.get("video") or ['<video><model type="virtio"/></video>']: dev.append(ET.fromstring(v))
+        mem = root.find("memoryBacking")
+        if mem is not None and "memoryBacking" in s:
+            at = list(root).index(mem)
+            root.remove(mem)
+            if s["memoryBacking"]: root.insert(at, ET.fromstring(s["memoryBacking"]))
+        self.define(root)
+
+
+def host():
+    if os.path.exists("/usr/sbin/qm"): return Proxmox()
+    if shutil.which("virsh"): return Libvirt()
+    raise Stop("found neither Proxmox VE nor libvirt (virsh) on this host")
+
+
+# ---------------------------------------------------------------------------
+# Commands
+
+def address():
+    """The address that this host reaches others from."""
+    for family, to in ((socket.AF_INET, "192.0.2.1"), (socket.AF_INET6, "2001:db8::1")):
+        with socket.socket(family, socket.SOCK_DGRAM) as s:
+            try:
+                s.connect((to, 9))  # sends nothing
+                return s.getsockname()[0]
+            except OSError: pass
+    return socket.gethostname()
+
+
+def tell_how(h, vm):
+    print(f"connect to {address()} port {conf_read(vm)['PORT']}; `vein key {vm}` prints the key, and `vein key {vm} --qr` shows it for a phone")
+
+
+def attach(o):
+    h = host()
+    vm = h.resolve(o.vm)
+    if o.port is not None and not 1 <= o.port <= 65535: raise Stop("the port must be 1 to 65535")
+    if o.mode and not re.fullmatch(r"\d{3,4}x\d{3,4}@\d{1,3}", o.mode): raise Stop("write the mode as 2560x1440@120")
+    for v in known():
+        if o.port and v != vm and conf_read(v).get("PORT") == str(o.port): raise Stop(f"VM {v} has port {o.port}")
+    fresh = not h.has(vm)
+    prepare(vm, o.port, o.mode, o.sound, o.options)
+    try:
+        h.attach(vm, fresh)
+    except BaseException:
+        if fresh: forget(vm)
+        raise
+    print(f"VM {vm} has a Vein display" + ("" if fresh else ", with the new settings"))
+    if h.vms().get(vm, ("", False))[1]: print("It is running. " + h.restart)
+    tell_how(h, vm)
+
+
+def detach(o):
+    h = host()
+    if bool(o.vm) == o.all: raise Stop("name a VM, or use --all")
+    vms = [v for v in known() if v in h.vms()] if o.all else [h.resolve(o.vm)]
+    for vm in vms:
+        if not h.has(vm) and conf_read(vm) is None: raise Stop(f"VM {vm} has no Vein display")
+        h.detach(vm)
+        running = h.vms().get(vm, ("", False))[1]
+        forget(vm)
+        print(f"VM {vm} has its old display back" + (" from its next start. " + h.restart if running else ""))
+
+
+def key(o):
+    vm = host().resolve(o.vm)
+    if conf_read(vm) is None: raise Stop(f"VM {vm} has no Vein display. Run: vein attach {vm}")
+    if o.new:
+        new_key(vm)
+        print("New key. It counts from the next start of the VM; until then the old one works.", file=sys.stderr)
+    text = open(key_path(vm)).read().strip()
+    if not o.qr:
+        print(text)
+        return
+    name = host().vms().get(vm, ("", False))[0] or f"VM {vm}"
+    at = address()
+    link = f"vein://{'[' + at + ']' if ':' in at else at}:{conf_read(vm)['PORT']}?name={urllib.parse.quote(name, safe='')}&key={text}"
+    print(run("/usr/lib/vein/veind", "--qr", text=link), end="")
+    print(f"{name} at {at} port {conf_read(vm)['PORT']}. Point the camera of your iPhone at the code: Vein opens and adds this VM.\n"
+          "The code holds the key. Anyone who has it can see and control the VM.")
+
+
+def listing(_):
+    h = host()
+    vms, rows = h.vms(), []
+    for vm in known():
+        if vm not in vms: continue
+        name, on = vms[vm]
+        s = dict(x.split("=", 1) for x in run("systemctl", "show", f"vein@{vm}.service", "-p", "ActiveState", "-p", "StatusText").strip().split("\n"))
+        now = s["StatusText"] or "ready" if s["ActiveState"] == "active" else "needs a restart of the VM" if on else "VM is off"
+        rows.append((vm, name if name != vm else "", conf_read(vm)["PORT"], conf_read(vm)["MODE"], now))
+    if not rows:
+        return print(f"No VM on this host ({h.name}) has a Vein display. Add one with: vein attach VM")
+    rows.insert(0, ("VM", "NAME", "PORT", "MODE", "NOW"))
+    if not any(r[1] for r in rows[1:]): rows = [(r[0], *r[2:]) for r in rows]
+    wide = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
+    for r in rows: print("  ".join(x.ljust(w) for x, w in zip(r, wide)).rstrip())
+
+
+def sync(_):
+    h = host()
+    if isinstance(h, Proxmox): h.sync()
+
+
+def main():
+    p = argparse.ArgumentParser(prog="vein", description=__doc__)
+    p.add_argument("--version", action="version", version=VERSION)
+    sub = p.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
+    a = sub.add_parser("attach", help="give a VM a Vein display, or change its settings")
+    a.add_argument("vm", metavar="VM", help="number on Proxmox, name with libvirt")
+    a.add_argument("--port", type=int, help="UDP port for clients (default: the first free one from 4900)")
+    a.add_argument("--mode", help="size and frame rate, such as 2560x1440@120 (default 1920x1080@120)")
+    a.add_argument("--sound", choices=("auto", "hda", "virtio"), help="sound card: hda works in every guest, virtio has less delay (default: by the guest's system)")
+    a.add_argument("--options", metavar="'...'", help="more options for the display server; see /usr/lib/vein/veind --help")
+    a.set_defaults(go=attach)
+    a = sub.add_parser("detach", help="give a VM its old display back")
+    a.add_argument("vm", metavar="VM", nargs="?")
+    a.add_argument("--all", action="store_true", help="every VM on this host")
+    a.set_defaults(go=detach)
+    a = sub.add_parser("key", help="print the key that a client needs")
+    a.add_argument("vm", metavar="VM")
+    a.add_argument("--new", action="store_true", help="make a new key; the old one stops working")
+    a.add_argument("--qr", action="store_true", help="show a code that a phone can scan")
+    a.set_defaults(go=key)
+    sub.add_parser("list", help="show the VMs with a Vein display").set_defaults(go=listing)
+    sub.add_parser("sync").set_defaults(go=sync)  # for vein-sync.service
+    o = p.parse_args()
+    try:
+        if os.geteuid(): raise Stop("run it as root")
+        o.go(o)
+    except Stop as e:
+        sys.exit(f"vein: {e}")
+    except KeyboardInterrupt:
+        sys.exit(130)
+
+
+main()

@@ -1,0 +1,6 @@
+#!/bin/sh
+set -e
+[ "$1" = remove ] || exit 0
+# A VM that kept its Vein display could not start without this package.
+vein detach --all || { echo "vein: could not give every VM its old display back; package stays" >&2; exit 1; }
+[ ! -d /run/systemd/system ] || systemctl disable -q --now vein-sync.service

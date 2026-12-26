@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Windows installer. tools/msi.sh builds it on Linux with wixl, and adds what wixl leaves out. -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="Vein" Version="$(var.VERSION)" Manufacturer="Upcastr" Language="1033" UpgradeCode="7D0C5E0A-3B0F-4B53-9C0B-2A5C1E9F6D41">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" Description="Vein remote desktop"/>
+    <Media Id="1" Cabinet="vein.cab" EmbedCab="yes"/>
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Vein is installed already."/>
+    <Binary Id="Window" SourceFile="Vein.exe"/>
+    <Icon Id="vein.ico" SourceFile="vein.ico"/>
+    <Property Id="ARPPRODUCTICON" Value="vein.ico"/>
+    <Property Id="ARPNOMODIFY" Value="1"/>
+    <!-- Always copy every file. Otherwise the same version again counts as there already, just before its removal. -->
+    <Property Id="REINSTALLMODE" Value="amus"/>
+    <!-- The steps in tools/msi.sh stop Vein, so Windows need not ask about programs that use the files. -->
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable"/>
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="VEINDIR" Name="Vein">
+          <Component Id="Server" Guid="0B0C7C52-6E0E-4C55-8F0C-6A0E8D1F9A01" Win64="yes"><File Id="Server" Name="vein-server.exe" Source="vein-server.exe" KeyPath="yes"/></Component>
+          <Component Id="Core" Guid="0B0C7C52-6E0E-4C55-8F0C-6A0E8D1F9A02" Win64="yes"><File Id="Core" Name="vein_core.dll" Source="vein_core.dll" KeyPath="yes"/></Component>
+          <Component Id="Window" Guid="0B0C7C52-6E0E-4C55-8F0C-6A0E8D1F9A03" Win64="yes"><File Id="Window" Name="Vein.exe" Source="Vein.exe" KeyPath="yes"/></Component>
+          <Component Id="Licence" Guid="0B0C7C52-6E0E-4C55-8F0C-6A0E8D1F9A04" Win64="yes"><File Id="Licence" Name="LICENSE.txt" Source="LICENSE.txt" KeyPath="yes"/><File Id="Notices" Name="THIRD-PARTY-NOTICES.txt" Source="THIRD-PARTY-NOTICES.txt"/></Component>
+          <Component Id="SignIn" Guid="0B0C7C52-6E0E-4C55-8F0C-6A0E8D1F9A05" Win64="yes">
+            <RegistryValue Root="HKLM" Key="SOFTWARE\Microsoft\Windows\CurrentVersion\Run" Name="Vein" Type="string" Value="&quot;[VEINDIR]Vein.exe&quot; --tray" KeyPath="yes"/>
+          </Component>
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Component Id="Menu" Guid="0B0C7C52-6E0E-4C55-8F0C-6A0E8D1F9A06" Win64="yes">
+          <Shortcut Id="Menu" Name="Vein" Description="Share this PC with your phone and other computers" Target="[VEINDIR]Vein.exe" WorkingDirectory="VEINDIR"/>
+          <RegistryValue Root="HKLM" Key="SOFTWARE\Vein" Name="Menu" Type="integer" Value="1" KeyPath="yes"/>
+        </Component>
+      </Directory>
+    </Directory>
+    <Feature Id="Vein" Title="Vein" Level="1">
+      <ComponentRef Id="Server"/><ComponentRef Id="Core"/><ComponentRef Id="Window"/><ComponentRef Id="Licence"/><ComponentRef Id="SignIn"/><ComponentRef Id="Menu"/>
+    </Feature>
+
+    <!-- What runs, and when: tools/msi.sh -->
+  </Product>
+</Wix>
