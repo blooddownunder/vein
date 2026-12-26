@@ -1,0 +1,68 @@
+name: NanoKVM
+on:
+  push:
+    branches: [main]
+    paths: &inputs
+      - .github/workflows/nanokvm.yml
+      - build.sh
+      - servers/nanokvm/**
+      - libs/embedded/**
+      - libs/common/**
+      - libs/client/**
+      - libs/codec/**
+      - tests/shim/**
+  pull_request:
+    paths: *inputs
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.25.x'
+          cache: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Install cross-build and test tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends busybox-static qemu-user clang-21 llvm-21 libssl-dev ffmpeg
+          npm install --global pnpm@11.29.1
+      - name: Build, emulate and test recovery
+        env:
+          BLOOD_JOBS: 4
+        run: ./build.sh nanokvm
+      - uses: actions/upload-artifact@v7
+        with:
+          name: vein-nanokvm
+          path: build/nanokvm/vein-nanokvm-*.tar.gz*
+          if-no-files-found: error
+          compression-level: 0
+  publish:
+    if: github.event_name == 'release'
+    needs: package
+    permissions:
+      contents: write
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: vein-nanokvm
+      - name: Attach package, source and checksums to the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          sha256sum -c vein-nanokvm-*.tar.gz.sha256
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" vein-nanokvm-*.tar.gz*

@@ -1,0 +1,33 @@
+namespace nano
+
+// ACK bitmap of the app's 4096-packet window. Only retain the last 1024
+// datagrams. Allow some reordering and bound repair traffic per ACK.
+// Each slot contains a send time in ms and a retry count, zero when settled.
+@export("nv_repair")
+pub fn repair(ack: [u8], latest: u64, now: u32, mut sent: [u32], mut out: [u32]) -> u32 {
+    if ack.len() < 28 || sent.len() < 2048 || out.len() < 16 { return 0 }
+    let words = std.bytes.load_u32_le(ack, 24).to_u64()
+    let base = std.bytes.load_u64_le(ack, 0)
+    let largest = std.bytes.load_u64_le(ack, 8)
+    if words > 64 || ack.len() != 28 + words * 8 || largest > latest ||
+       base == 0 || base > largest { return 0 }
+    let floor = if latest >= 1024 { latest - 1023 } else { 1u64 }
+    let n = if base > floor { base } else { floor }
+    let count = 0u32
+    while n < largest && n - base < words * 64 && count < 16 {
+        let i = n - base
+        let slot = n % 1024
+        let at = 2 * slot
+        let age = now.wrapping_sub(sent[at])
+        if ((ack[28 + i / 8] >> (i % 8).to_u8()) & 1) != 0 {
+            sent[at] = 0
+        } else if sent[at] != 0 && age >= 8 && age <= 200 && sent[at + 1] < 3 {
+            out[count.to_u64()] = slot.to_u32()
+            count += 1
+            sent[at] = now
+            sent[at + 1] += 1
+        }
+        n += 1
+    }
+    count
+}

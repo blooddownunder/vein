@@ -1,0 +1,1047 @@
+diff --git a/server/authn/store.go b/server/authn/store.go
+index bdf821ecaaa974e8d1d8d7516c097e075e959a5f..254ed1f5aa9c4538f45ed90dae5eb8a18a77f81d 100644
+--- a/server/authn/store.go
++++ b/server/authn/store.go
+@@ -53,11 +53,12 @@ type User struct {
+ }
+ 
+ type UserInfo struct {
+-	Username      string       `json:"username"`
+-	Role          Role         `json:"role"`
+-	Enabled       bool         `json:"enabled"`
+-	Permissions   []Permission `json:"permissions"`
+-	SystemAccount bool         `json:"systemAccount,omitempty"`
++	MustChangePassword bool         `json:"-"`
++	Username           string       `json:"username"`
++	Role               Role         `json:"role"`
++	Enabled            bool         `json:"enabled"`
++	Permissions        []Permission `json:"permissions"`
++	SystemAccount      bool         `json:"systemAccount,omitempty"`
+ }
+ 
+ type UserPatch struct {
+@@ -124,11 +125,12 @@ func (s *Store) List() ([]UserInfo, error) {
+ 		// administrator set, and what an account implies is derived from the
+ 		// catalog instead of being written back on every save.
+ 		users = append(users, UserInfo{
+-			Username:      user.Username,
+-			Role:          user.Role,
+-			Enabled:       user.Enabled,
+-			Permissions:   clonePermissions(user.Permissions),
+-			SystemAccount: user.SystemAccount,
++			MustChangePassword: user.MustChangePassword,
++			Username:           user.Username,
++			Role:               user.Role,
++			Enabled:            user.Enabled,
++			Permissions:        clonePermissions(user.Permissions),
++			SystemAccount:      user.SystemAccount,
+ 		})
+ 	}
+ 	return users, nil
+diff --git a/server/common/kvm_vision.go b/server/common/kvm_vision.go
+index 7ce5c31b814c632830a7e2daef5d653486739796..221e816825706343cfaee336cb53694552896ecf 100644
+--- a/server/common/kvm_vision.go
++++ b/server/common/kvm_vision.go
+@@ -2,7 +2,8 @@ package common
+ 
+ /*
+ 	#cgo CFLAGS: -I../include
+-	#cgo LDFLAGS: -L../dl_lib -lkvm
++	#cgo vein LDFLAGS: -L${SRCDIR}/../../build/vein/lib
++	#cgo LDFLAGS: -L${SRCDIR}/../dl_lib -lkvm
+ 	#include "kvm_vision.h"
+ */
+ import "C"
+@@ -49,6 +50,12 @@ func (k *KvmVision) AcquireH264(width, height, bitRate, fps uint16) *VideoFrame
+ 	return k.acquireFrame(width, height, bitRate, fps, 1)
+ }
+ 
++func (k *KvmVision) AcquireHEVC(bitRate, fps uint16) *VideoFrame {
++	return k.acquireFrame(0, 0, bitRate, fps, 2)
++}
++
++func (k *KvmVision) StopHEVC() { k.stopStream(2) }
++
+ func (k *KvmVision) acquireFrame(width, height, quality, fps uint16, codec uint8) *VideoFrame {
+ 	k.mutex.RLock()
+ 	defer k.mutex.RUnlock()
+@@ -62,11 +69,13 @@ func (k *KvmVision) acquireFrame(width, height, quality, fps uint16, codec uint8
+ 		return NewVideoFrame(nil, result, int64(frame.timestamp), nil)
+ 	}
+ 	data := C.GoBytes(unsafe.Pointer(frame.data), C.int(frame.size))
+-	return NewVideoFrame(data, result, int64(frame.timestamp), func() {
++	f := NewVideoFrame(data, result, int64(frame.timestamp), func() {
+ 		k.mutex.RLock()
+ 		defer k.mutex.RUnlock()
+ 		C.kvmv_release_frame(&frame)
+ 	})
++	f.Width, f.Height = uint16(frame.width), uint16(frame.height)
++	return f
+ }
+ 
+ func (k *KvmVision) StopH264()  { k.stopStream(1) }
+diff --git a/server/common/video_frame.go b/server/common/video_frame.go
+index 3de7c7f0509ae3611130b5fec91ba4ad3995af1f..646c1ca1af643c8437c4d0d03241b48d4fb5c559 100644
+--- a/server/common/video_frame.go
++++ b/server/common/video_frame.go
+@@ -3,11 +3,12 @@ package common
+ import "sync"
+ 
+ type VideoFrame struct {
+-	Data      []byte
+-	Result    int
+-	Timestamp int64
+-	release   func()
+-	once      sync.Once
++	Width, Height uint16
++	Data          []byte
++	Result        int
++	Timestamp     int64
++	release       func()
++	once          sync.Once
+ }
+ 
+ func NewVideoFrame(data []byte, result int, timestamp int64, release func()) *VideoFrame {
+diff --git a/server/go.mod b/server/go.mod
+index d7932c365c6e0b1b4dc2ebda196157170f19a018..310d9cc5935d297e065c3a96fa77a27d1fb764c8 100644
+--- a/server/go.mod
++++ b/server/go.mod
+@@ -19,6 +19,7 @@ require (
+ 	github.com/pion/webrtc/v4 v4.0.1
+ 	github.com/rs/cors/wrapper/gin v0.0.0-20240830163046-1084d89a1692
+ 	github.com/sirupsen/logrus v1.9.3
++	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
+ 	github.com/spf13/viper v1.19.0
+ 	github.com/unrolled/secure v1.15.0
+ 	golang.org/x/crypto v0.45.0
+diff --git a/server/go.sum b/server/go.sum
+index f04e885e3bb46821b309abf693cd12224e7456b5..367e1d1958304f1700dcb5ff79979d4a6705d697 100644
+--- a/server/go.sum
++++ b/server/go.sum
+@@ -129,6 +129,8 @@ github.com/segmentio/encoding v0.5.4 h1:OW1VRern8Nw6ITAtwSZ7Idrl3MXCFwXHPgqESYfv
+ github.com/segmentio/encoding v0.5.4/go.mod h1:HS1ZKa3kSN32ZHVZ7ZLPLXWvOVIiZtyJnO1gPH1sKt0=
+ github.com/sirupsen/logrus v1.9.3 h1:dueUQJ1C2q9oE3F7wvmSGAaVtTmUizReu6fjN8uqzbQ=
+ github.com/sirupsen/logrus v1.9.3/go.mod h1:naHLuLoDiP4jHNo9R0sCBMtWGeIprob74mVsIT4qYEQ=
++github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e h1:MRM5ITcdelLK2j1vwZ3Je0FKVCfqOLp5zO6trqMLYs0=
++github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e/go.mod h1:XV66xRDqSt+GTGFMVlhk3ULuV0y9ZmzeVGR4mloJI3M=
+ github.com/sourcegraph/conc v0.3.0 h1:OQTbbt6P72L20UqAkXXuLOj79LfEanQ+YQFNpLA9ySo=
+ github.com/sourcegraph/conc v0.3.0/go.mod h1:Sdozi7LEKbFPqYX2/J+iBAM6HpqSLTASQIKqDmF7Mt0=
+ github.com/spf13/afero v1.11.0 h1:WJQKhtpdm3v2IzqG8VMqrr6Rf3UYpEF239Jy9wNepM8=
+diff --git a/server/include/kvm_vision.h b/server/include/kvm_vision.h
+index aeb724b03beced6232fda64d0b761637b19cf109..d7cf44da2bd168252948f9ff57fd5eaced3350ed 100644
+--- a/server/include/kvm_vision.h
++++ b/server/include/kvm_vision.h
+@@ -20,13 +20,14 @@ typedef struct {
+     uint64_t timestamp;
+     uint64_t token;
+     uint8_t codec;
++    uint16_t width, height;
+ } kvmv_frame_t;
+ 
+ void kvmv_init(uint8_t debug_info);
+ void kvmv_deinit(void);
+ 
+-// type: 0 = MJPEG, 1 = H.264. A zero width/height follows the input size.
+-// quality: MJPEG 50..100, H.264 500..10000 Kbps. fps: 1..60.
++// type: 0 = MJPEG, 1 = H.264, 2 = HEVC. Zero dimensions follow the input.
++// quality: MJPEG 50..100, H.26x 500..10000 Kbps. fps: 1..60.
+ // Returns -7 input error, -6 unsupported size, -5 busy, -4 reconfiguring,
+ // -3 allocation failure, -2 encoder error, -1 no frame, 0 JPEG, 3 IDR,
+ // 4 P-frame, or 5 unchanged JPEG. Release every successful frame once.
+@@ -35,6 +36,7 @@ int kvmv_read_img(uint16_t width, uint16_t height, uint8_t type,
+ // Frees the copied bytes and releases the encoder lease. Safe after shutdown.
+ void kvmv_release_frame(kvmv_frame_t *frame);
+ void kvmv_stop_stream(uint8_t type);
++void kvmv_request_hevc_idr(void);
+ void set_h264_gop(uint8_t gop);
+ void set_frame_detact(uint8_t interval);
+ uint8_t kvmv_hdmi_control(uint8_t enable);
+diff --git a/server/main.go b/server/main.go
+index 5d0e53c37218f16b951e3309f1c4802423a804dd..242c8fca55baf294ac02935304839a5108ece5b6 100644
+--- a/server/main.go
++++ b/server/main.go
+@@ -22,7 +22,12 @@ import (
+ 	cors "github.com/rs/cors/wrapper/gin"
+ )
+ 
++var stopVein func()
++
+ func main() {
++	if veinCommand() {
++		return
++	}
+ 	initialize()
+ 	defer dispose()
+ 
+@@ -54,7 +59,9 @@ func initialize() {
+ 	// busy; nothing can be mounted by this process yet, so whatever is there
+ 	// is stale.
+ 	diskfs.CleanupStale()
++}
+ 
++func watchSignals() {
+ 	sigChan := make(chan os.Signal, 1)
+ 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT)
+ 	go func() {
+@@ -77,6 +84,8 @@ func run() {
+ 	}
+ 
+ 	router.Init(r)
++	stopVein = startVein(r)
++	watchSignals()
+ 
+ 	httpAddr := utils.ListenAddr(conf.Host, strconv.Itoa(conf.Port.Http))
+ 	loopbackHTTPAddr := utils.ListenAddr("127.0.0.1", strconv.Itoa(conf.Port.Http))
+@@ -129,6 +138,9 @@ func run() {
+ }
+ 
+ func dispose() {
++	if stopVein != nil {
++		stopVein()
++	}
+ 	diskfs.CleanupStale()
+ 	common.GetKvmVision().Close()
+ }
+diff --git a/server/router/router.go b/server/router/router.go
+index 19cc24fba49d57c65773bb19881c845672383cfa..b4c32b69dc79420352352117d007d275f859efb8 100644
+--- a/server/router/router.go
++++ b/server/router/router.go
+@@ -1,17 +1,11 @@
+ package router
+ 
+ import (
+-	"fmt"
+-	"os"
+-	"path/filepath"
+-
+ 	"NanoKVM-Server/service/auth"
+ 	"NanoKVM-Server/service/controlmode"
+ 	"NanoKVM-Server/service/picoclaw"
+ 	"NanoKVM-Server/service/ws"
+-	"NanoKVM-Server/webcache"
+ 
+-	"github.com/gin-gonic/contrib/static"
+ 	"github.com/gin-gonic/gin"
+ 	log "github.com/sirupsen/logrus"
+ )
+@@ -22,19 +16,6 @@ func Init(r *gin.Engine) {
+ 	log.Debugf("router init done")
+ }
+ 
+-func web(r *gin.Engine) {
+-	execPath, err := os.Executable()
+-	if err != nil {
+-		panic("invalid executable path")
+-	}
+-
+-	execDir := filepath.Dir(execPath)
+-	webPath := fmt.Sprintf("%s/web", execDir)
+-
+-	r.Use(webcache.Headers(webPath))
+-	r.Use(static.Serve("/", static.LocalFile(webPath, true)))
+-}
+-
+ func server(r *gin.Engine) {
+ 	control := controlmode.GetManager()
+ 	picoclawService := picoclaw.NewService(control)
+diff --git a/server/service/hid/hid.go b/server/service/hid/hid.go
+index cc6aa6f66aa821997f73141aa9d80e305d5d3e2e..5dcaaeff7c1449dcbb95a798a720f9496ad25330 100644
+--- a/server/service/hid/hid.go
++++ b/server/service/hid/hid.go
+@@ -23,6 +23,7 @@ type Hid struct {
+ 	ledReaderNotifyWriteFD int
+ 	kbMutex                sync.Mutex
+ 	mouseMutex             sync.Mutex
++	rebind                 chan struct{}
+ 	ledReaderStartOnce     sync.Once
+ }
+ 
+@@ -65,6 +66,21 @@ func GetHid() *Hid {
+ func (h *Hid) Lock() {
+ 	h.kbMutex.Lock()
+ 	h.mouseMutex.Lock()
++	if h.rebind != nil {
++		close(h.rebind)
++		h.rebind = nil
++	}
++}
++
++// RebindSignal lets other USB functions release their handles before a
++// gadget transition. New users wait until the transition has completed.
++func (h *Hid) RebindSignal() <-chan struct{} {
++	h.kbMutex.Lock()
++	defer h.kbMutex.Unlock()
++	if h.rebind == nil {
++		h.rebind = make(chan struct{})
++	}
++	return h.rebind
+ }
+ 
+ func (h *Hid) Unlock() {
+diff --git a/server/service/ws/client.go b/server/service/ws/client.go
+index ec3923f528df783f7f1ad77036a266fd2a4407df..931abbf8f8bdd204b1a44f886e73a2ed4b965d49 100644
+--- a/server/service/ws/client.go
++++ b/server/service/ws/client.go
+@@ -49,7 +49,12 @@ func NewClient(ws *websocket.Conn, readOnly bool, username string) *Client {
+ 
+ func (c *Client) Start() {
+ 	c.startKeyboardLedStatusWorker()
++	c.startInputWorkers()
++	_ = c.Read()
++	c.Close()
++}
+ 
++func (c *Client) startInputWorkers() {
+ 	c.workers.Add(2)
+ 	go func() {
+ 		defer c.workers.Done()
+@@ -59,9 +64,28 @@ func (c *Client) Start() {
+ 		defer c.workers.Done()
+ 		c.hid.MouseReports(c.mouse)
+ 	}()
++}
+ 
+-	_ = c.Read()
+-	c.Close()
++// NewConsoleInput shares the WebSocket console's manual control arbitration
++// and release-on-close behavior with other authenticated console transports.
++func NewConsoleInput(username string) *Client {
++	c := NewClient(nil, false, username)
++	c.startInputWorkers()
++	return c
++}
++
++func (c *Client) Report(report []byte) {
++	if c.readOnly {
++		return
++	}
++	switch len(report) {
++	case 8:
++		c.queueManualReport(c.keyboard, inputcontrol.ManualKeyboard, report, keyboardReportHeld(report), true)
++	case 6:
++		c.queueManualReport(c.mouse, inputcontrol.ManualAbsoluteMouse, report, report[0] != 0, mouseReportStartsCooldown(report))
++	case 4:
++		c.queueManualReport(c.mouse, inputcontrol.ManualRelativeMouse, report, report[0] != 0, mouseReportStartsCooldown(report))
++	}
+ }
+ 
+ func (c *Client) Read() error {
+@@ -95,7 +119,7 @@ func (c *Client) Read() error {
+ 				log.Debugf("invalid manual keyboard report: %v", report)
+ 				continue
+ 			}
+-			c.queueManualReport(c.keyboard, inputcontrol.ManualKeyboard, report, keyboardReportHeld(report), true)
++			c.Report(report)
+ 		case MouseEvent:
+ 			if c.readOnly {
+ 				continue
+@@ -105,11 +129,7 @@ func (c *Client) Read() error {
+ 				log.Debugf("invalid manual mouse report: %v", report)
+ 				continue
+ 			}
+-			kind := inputcontrol.ManualRelativeMouse
+-			if len(report) == 6 {
+-				kind = inputcontrol.ManualAbsoluteMouse
+-			}
+-			c.queueManualReport(c.mouse, kind, report, report[0] != 0, mouseReportStartsCooldown(report))
++			c.Report(report)
+ 		}
+ 	}
+ }
+diff --git a/server/webcache/webcache.go b/server/webcache/webcache.go
+index ada2b6d4f00d12044fd0093649889759a2c7870f..584766938b6bf1b08686c14c2a232aa0cd1e0184 100644
+--- a/server/webcache/webcache.go
++++ b/server/webcache/webcache.go
+@@ -8,9 +8,9 @@
+ package webcache
+ 
+ import (
++	"io/fs"
+ 	"os"
+ 	"path"
+-	"path/filepath"
+ 	"strings"
+ 
+ 	"github.com/gin-gonic/gin"
+@@ -19,6 +19,10 @@ import (
+ // Headers returns the middleware that sets Cache-Control for the web root.
+ // Paths it does not recognise are left alone.
+ func Headers(root string) gin.HandlerFunc {
++	return HeadersFS(os.DirFS(root))
++}
++
++func HeadersFS(root fs.FS) gin.HandlerFunc {
+ 	return func(c *gin.Context) {
+ 		// Clean first: "/assets/../x" is not an asset, and it must not be
+ 		// resolved outside root either.
+@@ -38,8 +42,8 @@ func Headers(root string) gin.HandlerFunc {
+ // missing hashed asset is answered with a 404, and marking that immutable would
+ // keep the URL broken in the browser for a year - which is exactly what a
+ // rollback to a build whose assets still exist would run into.
+-func assetExists(root, requestPath string) bool {
++func assetExists(root fs.FS, requestPath string) bool {
+ 	relative := strings.TrimPrefix(requestPath, "/")
+-	info, err := os.Stat(filepath.Join(root, filepath.FromSlash(relative)))
++	info, err := fs.Stat(root, relative)
+ 	return err == nil && info.Mode().IsRegular()
+ }
+diff --git a/support/sg2002/additional/kvm/include/kvm_vision.h b/support/sg2002/additional/kvm/include/kvm_vision.h
+index aeb724b03beced6232fda64d0b761637b19cf109..d7cf44da2bd168252948f9ff57fd5eaced3350ed 100644
+--- a/support/sg2002/additional/kvm/include/kvm_vision.h
++++ b/support/sg2002/additional/kvm/include/kvm_vision.h
+@@ -20,13 +20,14 @@ typedef struct {
+     uint64_t timestamp;
+     uint64_t token;
+     uint8_t codec;
++    uint16_t width, height;
+ } kvmv_frame_t;
+ 
+ void kvmv_init(uint8_t debug_info);
+ void kvmv_deinit(void);
+ 
+-// type: 0 = MJPEG, 1 = H.264. A zero width/height follows the input size.
+-// quality: MJPEG 50..100, H.264 500..10000 Kbps. fps: 1..60.
++// type: 0 = MJPEG, 1 = H.264, 2 = HEVC. Zero dimensions follow the input.
++// quality: MJPEG 50..100, H.26x 500..10000 Kbps. fps: 1..60.
+ // Returns -7 input error, -6 unsupported size, -5 busy, -4 reconfiguring,
+ // -3 allocation failure, -2 encoder error, -1 no frame, 0 JPEG, 3 IDR,
+ // 4 P-frame, or 5 unchanged JPEG. Release every successful frame once.
+@@ -35,6 +36,7 @@ int kvmv_read_img(uint16_t width, uint16_t height, uint8_t type,
+ // Frees the copied bytes and releases the encoder lease. Safe after shutdown.
+ void kvmv_release_frame(kvmv_frame_t *frame);
+ void kvmv_stop_stream(uint8_t type);
++void kvmv_request_hevc_idr(void);
+ void set_h264_gop(uint8_t gop);
+ void set_frame_detact(uint8_t interval);
+ uint8_t kvmv_hdmi_control(uint8_t enable);
+diff --git a/support/sg2002/additional/kvm/src/kvm_vision.cpp b/support/sg2002/additional/kvm/src/kvm_vision.cpp
+index c0611db7562ed11d471054bacef4be6ceeb4e6d9..3d23b16817b29070396e58be216ead396d434007 100644
+--- a/support/sg2002/additional/kvm/src/kvm_vision.cpp
++++ b/support/sg2002/additional/kvm/src/kvm_vision.cpp
+@@ -14,6 +14,7 @@
+ 
+ #define VENC_MJPEG              0
+ #define VENC_H264               1
++#define VENC_H265               2
+ 
+ #define vi_min_width            32
+ #define vi_min_height           3
+@@ -59,7 +60,13 @@ static char NanoKVM_edit[] = {
+ using namespace maix;
+ using namespace maix::sys;
+ using namespace maix::peripheral;
+-i2c::I2C LT6911_i2c(4, i2c::Mode::MASTER);
++
++// Commands such as vein-pair must not open the HDMI bus when libkvm loads.
++static i2c::I2C &hdmi_bus()
++{
++    static i2c::I2C bus(4, i2c::Mode::MASTER);
++    return bus;
++}
+ 
+ enum ResolutionState { NORMAL_RES, NEW_RES, UNSUPPORT_RES, UNKNOWN_RES, ERROR_RES };
+ 
+@@ -473,6 +480,7 @@ uint8_t chack_ion()
+ 
+ void lt6911_enable()
+ {
++    auto &LT6911_i2c = hdmi_bus();
+ 	uint8_t buf[2];
+ 
+     if(kvmv_cfg.hdmi_version == 3){
+@@ -497,6 +505,7 @@ void lt6911_enable()
+ 
+ void lt6911_disable()
+ {
++    auto &LT6911_i2c = hdmi_bus();
+ 	uint8_t buf[2];
+ 
+     if(kvmv_cfg.hdmi_version == 3){
+@@ -514,6 +523,7 @@ void lt6911_disable()
+ 
+ void lt6911_get_hdmi_errer()
+ {
++    auto &LT6911_i2c = hdmi_bus();
+ 	uint8_t buf[6];
+ 
+ 	buf[0] = 0xff;
+@@ -545,6 +555,7 @@ void lt6911_get_hdmi_errer()
+ 
+ uint8_t lt6911_get_hdmi_res()
+ {
++    auto &LT6911_i2c = hdmi_bus();
+ 	uint8_t buf[2];
+ 	uint8_t revbuf[4];
+ 	uint16_t Vactive;
+@@ -657,6 +668,7 @@ uint8_t lt6911_get_hdmi_res()
+ 
+ void lt6911_get_hdmi_clk()
+ {
++    auto &LT6911_i2c = hdmi_bus();
+ 	uint8_t buf[2];
+ 	uint8_t revbuf[3];
+ 	uint32_t clk;
+@@ -698,6 +710,7 @@ void lt6911_get_hdmi_clk()
+ 
+ uint8_t lt6911_get_csi_res(uint16_t *p_width, uint16_t *p_height)
+ {
++    auto &LT6911_i2c = hdmi_bus();
+ 	uint8_t buf[2];
+ 	uint8_t revbuf[4];
+     uint8_t res_type;
+@@ -826,6 +839,7 @@ uint8_t lt6911_get_csi_res(uint16_t *p_width, uint16_t *p_height)
+ 
+ void lt6911_write_reg(uint8_t reg, uint8_t val)
+ {
++    auto &LT6911_i2c = hdmi_bus();
+ 	uint8_t buf[2];
+ 	buf[0] = reg;
+ 	buf[1] = val;
+@@ -834,6 +848,7 @@ void lt6911_write_reg(uint8_t reg, uint8_t val)
+ 
+ void lt6911_read_reg(uint8_t reg)
+ {
++    auto &LT6911_i2c = hdmi_bus();
+ 	uint8_t buf[16];
+ 	buf[0] = reg;
+ 	LT6911_i2c.writeto(LT6911_ADDR, buf, 1);
+@@ -853,6 +868,7 @@ void lt6911_read_reg(uint8_t reg)
+ 
+ uint8_t lt6911_read_one_reg(uint8_t reg)
+ {
++    auto &LT6911_i2c = hdmi_bus();
+ 	uint8_t ret;
+ 	ret = reg;
+ 	LT6911_i2c.writeto(LT6911_ADDR, &ret, 1);
+@@ -1428,8 +1444,8 @@ int kvmv_read_img(uint16_t width, uint16_t height, uint8_t type,
+ {
+     if (!out) return IMG_VENC_ERROR;
+     *out = {};
+-    if (type > VENC_H264) return IMG_VENC_ERROR;
+-    std::lock_guard<std::mutex> lock(capture_mutex[type]);
++    if (type > VENC_H265) return IMG_VENC_ERROR;
++    std::lock_guard<std::mutex> lock(capture_mutex[type == VENC_MJPEG ? 0 : 1]);
+     if (kvmv_cfg.try_exit_thread || kvmv_cfg.hdmi_stop_flag) return IMG_NOT_EXIST;
+     if (kvmv_cfg.hdmi_res_err == ERROR_RES) return -7;
+     if (kvmv_cfg.hdmi_res_type == UNSUPPORT_RES) return -6;
+@@ -1439,12 +1455,12 @@ int kvmv_read_img(uint16_t width, uint16_t height, uint8_t type,
+         width = kvmv_cfg.vi_width;
+         height = kvmv_cfg.vi_height;
+     }
+-    quality = type == VENC_H264 ? maxmin_data(10000, 500, quality) : maxmin_data(100, 50, quality);
++    quality = type != VENC_MJPEG ? maxmin_data(10000, 500, quality) : maxmin_data(100, 50, quality);
+     fps = maxmin_data(60, 1, fps);
+     auto codec = static_cast<kvm_mmf::Codec>(type);
+     kvm_mmf::Frame frame;
+     int result = kvm_mmf::acquire(codec, width, height, quality, fps,
+-                                __atomic_load_n(&kvmvenc_gop, __ATOMIC_ACQUIRE), &frame);
++                                type == VENC_H265 ? 12 : __atomic_load_n(&kvmvenc_gop, __ATOMIC_ACQUIRE), &frame);
+     if (result < 0) return result;
+ 
+     // Detect unchanged JPEGs without reading raw VPSS pixels.
+@@ -1466,7 +1482,7 @@ int kvmv_read_img(uint16_t width, uint16_t height, uint8_t type,
+         }
+     }
+ 
+-    *out = {frame.data, frame.size, frame.timestamp, frame.token, type};
++    *out = {frame.data, frame.size, frame.timestamp, frame.token, type, width, height};
+     return codec == kvm_mmf::MJPEG ? IMG_MJPEG_TYPE :
+            (frame.keyframe ? IMG_H264_TYPE_IF : IMG_H264_TYPE_PF);
+ }
+@@ -1481,12 +1497,17 @@ void kvmv_release_frame(kvmv_frame_t *frame)
+ 
+ void kvmv_stop_stream(uint8_t type)
+ {
+-    if (type > VENC_H264) return;
+-    std::lock_guard<std::mutex> lock(capture_mutex[type]);
++    if (type > VENC_H265) return;
++    std::lock_guard<std::mutex> lock(capture_mutex[type == VENC_MJPEG ? 0 : 1]);
+     kvm_mmf::stop(static_cast<kvm_mmf::Codec>(type));
+     if (type == VENC_MJPEG) jpeg_detection = {};
+ }
+ 
++void kvmv_request_hevc_idr()
++{
++    kvm_mmf::request_hevc_idr();
++}
++
+ void kvmv_deinit()
+ {
+     set_hdmi_capture_enabled(0);
+@@ -1505,6 +1526,7 @@ uint8_t kvmv_hdmi_control(uint8_t _en)
+     if(_en == 0){
+         set_hdmi_capture_enabled(0);
+         kvm_mmf::stop(kvm_mmf::H264);
++        kvm_mmf::stop(kvm_mmf::H265);
+         kvm_mmf::stop(kvm_mmf::MJPEG);
+     }
+ 
+diff --git a/support/sg2002/additional/kvm_mmf/include/kvm_mmf.hpp b/support/sg2002/additional/kvm_mmf/include/kvm_mmf.hpp
+index 44458580bc4e262aa94d7269aa760de8453a8017..bde7a7ea49ad2bb8dee73522afd28f64805bab96 100644
+--- a/support/sg2002/additional/kvm_mmf/include/kvm_mmf.hpp
++++ b/support/sg2002/additional/kvm_mmf/include/kvm_mmf.hpp
+@@ -5,7 +5,7 @@
+ // VI -> VPSS -> VENC, with no application queue of encoded frames.
+ namespace kvm_mmf __attribute__((visibility("default"))) {
+ 
+-enum Codec { MJPEG = 0, H264 = 1 };
++enum Codec { MJPEG = 0, H264 = 1, H265 = 2 };
+ 
+ struct Frame {
+     uint8_t *data = nullptr;
+@@ -19,6 +19,7 @@ bool initialize();
+ bool restart();
+ void deinitialize();
+ void stop(Codec codec);
++void request_hevc_idr();
+ 
+ int acquire(Codec codec, uint16_t width, uint16_t height, uint16_t quality,
+             uint16_t fps, uint8_t gop, Frame *frame);
+diff --git a/support/sg2002/additional/kvm_mmf/src/kvm_mmf.cpp b/support/sg2002/additional/kvm_mmf/src/kvm_mmf.cpp
+index dc9f7c13df6d029e71f9dbdc62df8ce3f89412db..841572558d5a0b9af814bb080c148927f3fdbd4d 100644
+--- a/support/sg2002/additional/kvm_mmf/src/kvm_mmf.cpp
++++ b/support/sg2002/additional/kvm_mmf/src/kvm_mmf.cpp
+@@ -27,6 +27,7 @@ constexpr int source_fps = 60; // LT6911's configured VI rate.
+ constexpr unsigned max_packs = 8;
+ 
+ struct Channel {
++    Codec codec = MJPEG;
+     VB_POOL pool = VB_INVALID_POOLID;
+     bool attached = false, enabled = false, created = false;
+     bool bound = false, receiving = false, acquired = false, failed = false;
+@@ -47,8 +48,10 @@ uint64_t next_token[2] = {}, last_pts[2] = {};
+ int owner_fd = -1; // Held until process exit, including across HDMI restarts.
+ bool stale_resources_cleared = false;
+ 
+-int channel_id(Codec codec) { return codec == H264 ? 0 : 1; }
+-bool valid_codec(Codec codec) { return codec == H264 || codec == MJPEG; }
++// Index all state (including lease generations) by hardware channel. The
++// first H.26x consumer owns channel 0 until stop; JPEG stays independent.
++int channel_id(Codec codec) { return codec == MJPEG ? 1 : 0; }
++bool valid_codec(Codec codec) { return codec == H264 || codec == H265 || codec == MJPEG; }
+ 
+ bool check(int result, const char *operation)
+ {
+@@ -117,7 +120,7 @@ bool clear_stale_resources()
+ 
+ bool release_locked(Codec codec)
+ {
+-    Channel &ch = channels[codec];
++    Channel &ch = channels[channel_id(codec)];
+     if (!ch.acquired) return true;
+     if (!check(CVI_VENC_ReleaseStream(channel_id(codec), &ch.stream), "ReleaseStream")) {
+         ch.failed = true;
+@@ -130,8 +133,8 @@ bool release_locked(Codec codec)
+ 
+ bool stop_locked(Codec codec)
+ {
+-    Channel &ch = channels[codec];
+     const int id = channel_id(codec);
++    Channel &ch = channels[id];
+     ch.failed = true;
+     if (ch.bound && check(SAMPLE_COMM_VPSS_UnBind_VENC(group, id, id), "UnBind_VENC")) ch.bound = false;
+     release_locked(codec);
+@@ -157,8 +160,8 @@ bool stop_locked(Codec codec)
+ 
+ bool configure_output(Codec codec, uint16_t width, uint16_t height, uint16_t fps)
+ {
+-    Channel &ch = channels[codec];
+     const int id = channel_id(codec);
++    Channel &ch = channels[id];
+     VPSS_CHN_ATTR_S attr = {};
+     attr.u32Width = width;
+     attr.u32Height = height;
+@@ -178,7 +181,8 @@ bool configure_output(Codec codec, uint16_t width, uint16_t height, uint16_t fps
+                                             DATA_BITWIDTH_8, COMPRESS_MODE_NONE, DEFAULT_ALIGN);
+     pool.u32BlkCnt = 2; // SDK working buffers, as in demo_main_stream.c.
+     pool.enRemapMode = VB_REMAP_MODE_CACHED;
+-    snprintf(pool.acName, sizeof(pool.acName), "kvm_%s", codec == H264 ? "h264" : "mjpeg");
++    snprintf(pool.acName, sizeof(pool.acName), "kvm_%s",
++             codec == H265 ? "h265" : codec == H264 ? "h264" : "mjpeg");
+     ch.pool = CVI_VB_CreatePool(&pool);
+     if (ch.pool == VB_INVALID_POOLID) return check(CVI_FAILURE, "CreatePool");
+     if (!check(CVI_VPSS_AttachVbPool(group, id, ch.pool), "AttachVbPool")) return false;
+@@ -291,8 +295,9 @@ bool start_locked(Codec codec, uint16_t width, uint16_t height,
+                   uint16_t quality, uint16_t fps, uint8_t gop)
+ {
+     if (!stop_locked(codec)) return false;
+-    Channel &ch = channels[codec];
+     const int id = channel_id(codec);
++    Channel &ch = channels[id];
++    ch.codec = codec;
+     ch.width = width;
+     ch.height = height;
+     ch.quality = quality;
+@@ -301,19 +306,19 @@ bool start_locked(Codec codec, uint16_t width, uint16_t height,
+     if (!configure_output(codec, width, height, fps)) return false;
+ 
+     VENC_CHN_ATTR_S attr = {};
+-    attr.stVencAttr.enType = codec == H264 ? PT_H264 : PT_MJPEG;
++    attr.stVencAttr.enType = codec == H265 ? PT_H265 : codec == H264 ? PT_H264 : PT_MJPEG;
+     attr.stVencAttr.u32MaxPicWidth = attr.stVencAttr.u32PicWidth = width;
+     attr.stVencAttr.u32MaxPicHeight = attr.stVencAttr.u32PicHeight = height;
+     // High-quality MJPEG can exceed half the uncompressed pixel count.
+     // The JPEG engine requires a 1024-byte aligned bitstream buffer size.
+-    const uint32_t buffer_size = uint32_t(width) * height * (codec == H264 ? 1 : 3) / 2;
++    const uint32_t buffer_size = uint32_t(width) * height * (codec == MJPEG ? 3 : 1) / 2;
+     attr.stVencAttr.u32BufSize = (buffer_size + 1023) & ~1023U;
+     attr.stVencAttr.u32Profile = 0;
+     attr.stVencAttr.bByFrame = CVI_TRUE;
+     // bEsBufQueueEn and bIsoSendFrmEn remain disabled, as in the demo.
+-    if (codec == H264) {
+-        attr.stRcAttr.enRcMode = VENC_RC_MODE_H264CBR;
+-        auto &cbr = attr.stRcAttr.stH264Cbr;
++    if (codec != MJPEG) {
++        attr.stRcAttr.enRcMode = codec == H265 ? VENC_RC_MODE_H265CBR : VENC_RC_MODE_H264CBR;
++        auto &cbr = codec == H265 ? attr.stRcAttr.stH265Cbr : attr.stRcAttr.stH264Cbr;
+         cbr.u32Gop = gop;
+         cbr.u32StatTime = 2;
+         cbr.u32SrcFrameRate = cbr.fr32DstFrameRate = fps;
+@@ -336,6 +341,13 @@ bool start_locked(Codec codec, uint16_t width, uint16_t height,
+         vui.stVuiTimeInfo.num_units_in_tick = 1000;
+         vui.stVuiTimeInfo.time_scale = 2000 * fps;
+         if (!check(CVI_VENC_SetH264Vui(id, &vui), "SetH264Vui")) return false;
++    } else if (codec == H265) {
++        VENC_H265_VUI_S vui = {};
++        if (!check(CVI_VENC_GetH265Vui(id, &vui), "GetH265Vui")) return false;
++        // Preserve the SDK's input range. VideoToolbox requests full-range
++        // output and needs accurate source signalling to convert it.
++        vui.stVuiVideoSignal.video_signal_type_present_flag = 1;
++        if (!check(CVI_VENC_SetH265Vui(id, &vui), "SetH265Vui")) return false;
+     }
+     if (!check(SAMPLE_COMM_VPSS_Bind_VENC(group, id, id), "Bind_VENC")) return false;
+     ch.bound = true;
+@@ -348,7 +360,8 @@ bool start_locked(Codec codec, uint16_t width, uint16_t height,
+ 
+ uint64_t timestamp_locked(Codec codec, uint64_t pts)
+ {
+-    Channel &ch = channels[codec];
++    const int id = channel_id(codec);
++    Channel &ch = channels[id];
+     if (pts == 0) {
+         struct timespec now;
+         clock_gettime(CLOCK_MONOTONIC, &now);
+@@ -356,39 +369,48 @@ uint64_t timestamp_locked(Codec codec, uint64_t pts)
+     }
+     if (ch.first_pts) {
+         ch.first_pts = false;
+-        if (pts <= last_pts[codec]) ch.pts_offset = last_pts[codec] + 1 - pts;
++        if (pts <= last_pts[id]) ch.pts_offset = last_pts[id] + 1 - pts;
+     }
+     pts += ch.pts_offset;
+-    if (pts <= last_pts[codec]) pts = last_pts[codec] + 1;
+-    return last_pts[codec] = pts;
++    if (pts <= last_pts[id]) pts = last_pts[id] + 1;
++    return last_pts[id] = pts;
+ }
+ 
+ } // namespace
+ 
+ bool initialize()
+ {
+-    std::scoped_lock lock(channel_mutex[H264], channel_mutex[MJPEG]);
++    std::scoped_lock lock(channel_mutex[0], channel_mutex[1]);
+     return initialize_locked();
+ }
+ 
+ bool restart()
+ {
+-    std::scoped_lock lock(channel_mutex[H264], channel_mutex[MJPEG]);
++    std::scoped_lock lock(channel_mutex[0], channel_mutex[1]);
+     if (!deinitialize_locked()) return false;
+     return initialize_locked();
+ }
+ 
+ void deinitialize()
+ {
+-    std::scoped_lock lock(channel_mutex[H264], channel_mutex[MJPEG]);
++    std::scoped_lock lock(channel_mutex[0], channel_mutex[1]);
+     deinitialize_locked();
+ }
+ 
+ void stop(Codec codec)
+ {
+     if (!valid_codec(codec)) return;
+-    std::lock_guard<std::mutex> lock(channel_mutex[codec]);
+-    stop_locked(codec);
++    const int id = channel_id(codec);
++    std::lock_guard<std::mutex> lock(channel_mutex[id]);
++    if (channels[id].codec == codec) stop_locked(codec);
++}
++
++void request_hevc_idr()
++{
++    const int id = channel_id(H265);
++    std::lock_guard<std::mutex> lock(channel_mutex[id]);
++    if (channels[id].codec == H265 && channels[id].receiving)
++        check(CVI_VENC_RequestIDR(id, CVI_TRUE), "RequestIDR");
+ }
+ 
+ int acquire(Codec codec, uint16_t width, uint16_t height, uint16_t quality,
+@@ -397,20 +419,21 @@ int acquire(Codec codec, uint16_t width, uint16_t height, uint16_t quality,
+     if (frame) *frame = Frame{};
+     if (!frame || !valid_codec(codec) || width == 0 || height == 0 ||
+         width > 1920 || height > 1080 || width % 2 || height % 2 || fps == 0 || fps > source_fps ||
+-        quality == 0 || (codec == MJPEG && quality > 100) || (codec == H264 && gop == 0)) return -2;
+-    std::unique_lock<std::mutex> lock(channel_mutex[codec]);
++        quality == 0 || (codec == MJPEG && quality > 100) || (codec != MJPEG && gop == 0)) return -2;
++    const int id = channel_id(codec);
++    std::unique_lock<std::mutex> lock(channel_mutex[id]);
+     if (!vi_started) {
+         lock.unlock();
+         if (!initialize()) return -2;
+         lock.lock();
+         if (!vi_started) return -2;
+     }
+-    Channel &ch = channels[codec];
++    Channel &ch = channels[id];
+     // Recover even if ReleaseStream failed: the Go sender only releases once.
+     if (ch.failed && !stop_locked(codec)) return -2;
+-    if (ch.acquired) return -5;
++    if (ch.acquired || (ch.receiving && ch.codec != codec)) return -5;
+     if (!ch.receiving || ch.width != width || ch.height != height ||
+-        ch.quality != quality || ch.fps != fps || (codec == H264 && ch.gop != gop)) {
++        ch.quality != quality || ch.fps != fps || (codec != MJPEG && ch.gop != gop)) {
+         if (!start_locked(codec, width, height, quality, fps, gop)) {
+             stop_locked(codec);
+             return -2;
+@@ -421,7 +444,7 @@ int acquire(Codec codec, uint16_t width, uint16_t height, uint16_t quality,
+     ch.stream.u32PackCount = max_packs;
+     if (CVI_VENC_GetStream(channel_id(codec), &ch.stream, 1000) != CVI_SUCCESS) return -1;
+     ch.acquired = true;
+-    ch.token = ++next_token[codec];
++    ch.token = ++next_token[id];
+ 
+     uint64_t size = 0;
+     bool valid = ch.stream.u32PackCount > 0 && ch.stream.u32PackCount <= max_packs;
+@@ -446,6 +469,7 @@ int acquire(Codec codec, uint16_t width, uint16_t height, uint16_t quality,
+         memcpy(frame->data + offset, pack.pu8Addr + pack.u32Offset, length);
+         offset += length;
+         if (codec == H264 && pack.DataType.enH264EType == H264E_NALU_IDRSLICE) frame->keyframe = true;
++        if (codec == H265 && pack.DataType.enH265EType == H265E_NALU_IDRSLICE) frame->keyframe = true;
+     }
+     frame->size = offset;
+     frame->timestamp = timestamp_locked(codec, ch.packs[0].u64PTS);
+@@ -456,10 +480,11 @@ int acquire(Codec codec, uint16_t width, uint16_t height, uint16_t quality,
+ void release(Codec codec, uint64_t token)
+ {
+     if (!valid_codec(codec)) return;
+-    std::lock_guard<std::mutex> lock(channel_mutex[codec]);
++    const int id = channel_id(codec);
++    std::lock_guard<std::mutex> lock(channel_mutex[id]);
+     // HDMI teardown may have released this generation. The caller has a copy;
+     // a late release must not touch a newly created encoder's stream.
+-    if (token != 0 && channels[codec].token == token) release_locked(codec);
++    if (token != 0 && channels[id].codec == codec && channels[id].token == token) release_locked(codec);
+ }
+ 
+ } // namespace kvm_mmf
+diff --git a/web/src/i18n/locales/en.ts b/web/src/i18n/locales/en.ts
+index 073106ddad1380a08ff48c8fffc6d2e4b6e6e3af..7c59f0b7319e6844c0b202bfda5ec5b6c4a76334 100644
+--- a/web/src/i18n/locales/en.ts
++++ b/web/src/i18n/locales/en.ts
+@@ -422,6 +422,64 @@ const en = {
+     },
+     settings: {
+       title: 'Settings',
++      vein: {
++        title: 'Vein Remote',
++        off: 'Not paired',
++        enabled: 'Key active',
++        inactive: 'Key inactive',
++        current: 'Current pairing',
++        audio: 'USB audio',
++        audioHint:
++          'Select NanoKVM as the computer’s sound output and turn on Sound in Vein Remote. Paired viewers can hear this output.',
++        enableAudio: 'Enable USB audio',
++        disableAudio: 'Disable USB audio',
++        audioConfirm:
++          'The USB keyboard and mouse will briefly reconnect. Your phone will stay paired. The computer may switch its sound output.',
++        usbBusy:
++          'Use normal USB mode, eject and disable the virtual disk, and disable USB networking before changing audio.',
++        audioUnavailable:
++          'USB audio is enabled but unavailable. Check USB mode and virtual devices, then turn audio off and on again.',
++        audioFailed: 'Could not configure USB audio. Check the device’s UAC1 and ALSA support.',
++        expired: 'Generate a new code to reconnect.',
++        intro: 'Pair an iPhone on the same network. Choose whose console permissions it will use.',
++        account: 'NanoKVM account',
++        control: 'View and control',
++        view: 'View only',
++        address: 'NanoKVM LAN address',
++        logout:
++          'Logging out of this account also revokes phone access. For lasting access, create a separate user in Settings → Account.',
++        http: 'This page uses HTTP. Enable HTTPS in Settings → Network to protect the pairing key in transit.',
++        switchHint:
++          'Generating a code switches this tab to MJPEG so the phone can use the video encoder. Close other H.264 viewers.',
++        otherTabs: 'Close other H.264 viewers before connecting. MJPEG can stay open.',
++        switch: 'Switch this tab to MJPEG',
++        generate: 'Generate QR code',
++        replace: 'Replace pairing',
++        replaceTitle: 'Replace the current pairing?',
++        replaceHint:
++          'The current phone will disconnect immediately. Scan the new code to reconnect.',
++        remove: 'Unpair',
++        removeTitle: 'Unpair Vein Remote?',
++        removeHint:
++          'This disconnects the phone and deletes its key. You can pair again at any time.',
++        cancel: 'Cancel',
++        scan: 'Scan with your iPhone Camera',
++        orScan: 'Or scan with another iPhone',
++        open: 'Open Vein Remote and allow local network access.',
++        openApp: 'Open in Vein Remote',
++        private:
++          'Keep this code private. It hides after two minutes, but its key works until revoked or replaced.',
++        done: 'Done',
++        refresh: 'Refresh',
++        failed: 'Could not complete the request. Refresh to check the current pairing.',
++        authentication: 'Enable NanoKVM authentication to manage pairing.',
++        password: 'Change the default administrator password in Settings → Account before pairing.',
++        changed: 'Another session changed the Vein settings. Refresh before continuing.',
++        invalidAddress: 'Enter the private LAN IP address of this NanoKVM.',
++        invalidAccount:
++          'The account or its permissions changed. Refresh and select an enabled console user.',
++        listener: 'Cannot start Vein Remote. Check that UDP port 4900 is available.'
++      },
+       mcp: {
+         title: 'MCP Service',
+         service: 'Remote control MCP',
+diff --git a/web/src/i18n/locales/zh.ts b/web/src/i18n/locales/zh.ts
+index b6b507a95a75fb2aa32efd1178e3d8053f1faf3e..9ecd466ca63679e40ac51aef4d4ce103a68f9538 100644
+--- a/web/src/i18n/locales/zh.ts
++++ b/web/src/i18n/locales/zh.ts
+@@ -406,6 +406,58 @@ const zh = {
+     },
+     settings: {
+       title: '设置',
++      vein: {
++        title: 'Vein Remote',
++        off: '未配对',
++        enabled: '配对已启用',
++        inactive: '配对未生效',
++        current: '当前配对',
++        audio: 'USB 音频',
++        audioHint:
++          '在电脑上选择 NanoKVM 作为声音输出，并在 Vein Remote 中开启「Sound」。已配对的观看者可以听到此输出。',
++        enableAudio: '启用 USB 音频',
++        disableAudio: '关闭 USB 音频',
++        audioConfirm:
++          'USB 键盘和鼠标会短暂断开并重新连接。手机配对保持不变。电脑可能会切换声音输出。',
++        usbBusy: '请使用普通 USB 模式，弹出并禁用虚拟磁盘，关闭 USB 网络后再更改音频设置。',
++        audioUnavailable:
++          'USB 音频已启用但不可用。请检查 USB 模式和虚拟设备，然后关闭并重新开启音频。',
++        audioFailed: '无法配置 USB 音频。请检查设备是否支持 UAC1 和 ALSA。',
++        expired: '请生成新的二维码以重新连接。',
++        intro: '让同一网络中的 iPhone 与 NanoKVM 配对。请选择手机要使用的控制台账号。',
++        account: 'NanoKVM 账号',
++        control: '查看和控制',
++        view: '仅查看',
++        address: 'NanoKVM 局域网地址',
++        logout: '退出此账号也会撤销手机的访问权限。建议在「设置 → 账号」中为手机创建单独的账号。',
++        http: '当前页面使用 HTTP。请在「设置 → 网络」中启用 HTTPS，保护传输中的配对密钥。',
++        switchHint:
++          '生成二维码后，当前标签页会切换到 MJPEG，为手机释放视频编码器。请关闭其他 H.264 观看页面。',
++        otherTabs: '连接前请关闭其他 H.264 观看页面。MJPEG 可以保持打开。',
++        switch: '将当前标签页切换到 MJPEG',
++        generate: '生成二维码',
++        replace: '更换配对',
++        replaceTitle: '更换当前配对？',
++        replaceHint: '当前手机将立即断开连接。请扫描新的二维码重新连接。',
++        remove: '取消配对',
++        removeTitle: '取消 Vein Remote 配对？',
++        removeHint: '将断开手机连接并删除密钥。你可以随时重新配对。',
++        cancel: '取消',
++        scan: '使用 iPhone 相机扫码',
++        orScan: '或使用另一台 iPhone 扫码',
++        open: '打开 Vein Remote 并允许访问本地网络。',
++        openApp: '在 Vein Remote 中打开',
++        private: '请勿分享二维码。二维码会在两分钟后隐藏，密钥在撤销或更换前一直有效。',
++        done: '完成',
++        refresh: '刷新',
++        failed: '请求未完成。请刷新查看当前配对状态。',
++        authentication: '请先启用 NanoKVM 身份验证。',
++        password: '配对前请在「设置 → 账号」中修改管理员的默认密码。',
++        changed: '其他会话已更改 Vein 设置，请刷新后重试。',
++        invalidAddress: '请输入此 NanoKVM 的局域网私有 IP 地址。',
++        invalidAccount: '账号或权限已更改。请刷新并选择已启用的控制台用户。',
++        listener: '无法启动 Vein Remote。请检查 UDP 端口 4900 是否可用。'
++      },
+       mcp: {
+         title: 'MCP 服务',
+         service: '远程控制 MCP',
+diff --git a/web/src/pages/desktop/index.tsx b/web/src/pages/desktop/index.tsx
+index 84b2688e4a313d45fb291d310f90ad3c1673fcda..f9e05389d2391f30a4fff1b4cfc106fb9a23535e 100644
+--- a/web/src/pages/desktop/index.tsx
++++ b/web/src/pages/desktop/index.tsx
+@@ -61,9 +61,8 @@ const Console = () => {
+   const isBigScreen = useMediaQuery({ minWidth: 850 });
+   const [activeVideoMode] = useState(getVideoMode);
+   const [picoclawSidebarWidth, setPicoclawSidebarWidth] = useState(420);
+-  const captureStatus = useCaptureStatus(activeVideoMode);
+-
+   const [videoMode, setVideoMode] = useAtom(videoModeAtom);
++  const captureStatus = useCaptureStatus(videoMode);
+   const [inputRegion, setInputRegion] = useAtom(inputRegionAtom);
+   const [controlRegionMode, setControlRegionModeState] = useAtom(controlRegionModeAtom);
+   const setManualInputRegion = useSetAtom(manualInputRegionAtom);
+diff --git a/web/src/pages/desktop/menu/settings/index.tsx b/web/src/pages/desktop/menu/settings/index.tsx
+index a144409432c9190297ca8ff933423031b33ba530..56bb18e4aca36e019017f0c03e5a8bbe606e999e 100644
+--- a/web/src/pages/desktop/menu/settings/index.tsx
++++ b/web/src/pages/desktop/menu/settings/index.tsx
+@@ -9,6 +9,7 @@ import {
+   CircleArrowUpIcon,
+   NetworkIcon,
+   PaletteIcon,
++  QrCodeIcon,
+   SettingsIcon,
+   SmartphoneIcon,
+   UserRoundIcon
+@@ -30,10 +31,11 @@ import { MCP } from './mcp';
+ import { Network } from './network';
+ import { Tailscale } from './tailscale';
+ import { Update } from './update';
++import { Vein } from './vein';
+ 
+ export const Settings = () => {
+   const { t } = useTranslation();
+-  const { hasPermission } = useAuth();
++  const { account, hasPermission } = useAuth();
+   const canDevice = hasPermission('device');
+   const canNetwork = hasPermission('network');
+   const canUpdate = hasPermission('update');
+@@ -58,6 +60,9 @@ export const Settings = () => {
+     ...(canNetwork
+       ? [{ id: 'network', icon: <NetworkIcon size={16} />, component: <Network /> }]
+       : []),
++    ...(import.meta.env.VITE_VEIN === '1' && account.role === 'admin'
++      ? [{ id: 'vein', icon: <QrCodeIcon size={16} />, component: <Vein /> }]
++      : []),
+     ...(canMcp ? [{ id: 'mcp', icon: <BotIcon size={16} />, component: <MCP /> }] : []),
+     ...(canTailscale
+       ? [
+@@ -177,14 +182,15 @@ export const Settings = () => {
+         styles={{ content: { padding: 0 } }}
+       >
+         <div className="flex h-[80vh] max-h-[700px] rounded-lg outline outline-1 outline-neutral-700">
+-          <div className="flex h-full max-w-[260px] flex-col space-y-0.5 rounded-l-lg bg-neutral-800/90 px-1 sm:w-1/5 md:w-1/4 md:px-2">
++          <div className="flex h-full min-w-10 max-w-[260px] flex-col space-y-0.5 overflow-y-auto rounded-l-lg bg-neutral-800/90 px-1 sm:w-1/5 md:w-1/4 md:px-2">
+             <div className="hidden px-3 pt-10 text-xl sm:block">{t('settings.title')}</div>
+             <div className="h-10 sm:h-5" />
+             {tabs.map((tab) => (
+               <div
+                 key={tab.id}
++                aria-label={t(`settings.${tab.id}.title`)}
+                 className={clsx(
+-                  'flex cursor-pointer select-none items-center space-x-2 rounded-lg p-2 sm:px-3',
++                  'flex shrink-0 cursor-pointer select-none items-center space-x-2 rounded-lg p-2 sm:px-3',
+                   currentTab === tab.id ? 'bg-neutral-700/50' : 'hover:bg-neutral-700/50'
+                 )}
+                 onClick={() => changeTab(tab.id)}
+@@ -211,7 +217,7 @@ export const Settings = () => {
+             className="h-full w-full overflow-y-auto rounded-r-lg bg-neutral-900/50 px-3"
+           >
+             <div className="flex h-full w-full justify-center">
+-              <div className="w-full max-w-[600px] pb-10 pt-14">
++              <div className="w-full min-w-0 max-w-[600px] pb-10 pt-14">
+                 <>{activeTab?.component}</>
+               </div>
+             </div>

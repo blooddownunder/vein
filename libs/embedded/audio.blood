@@ -1,0 +1,24 @@
+namespace nano
+
+// Vein v1 WireAudio: 240 stereo frames, signed 16-bit little endian.
+// State: sequence, quiet periods and playing. Missing periods are repaired
+// from the session's encrypted history using the ordinary ACK bitmap.
+@export("nv_audio")
+pub fn audio(pcm: [u8], end: u32, mut history: [u8], mut out: [u8]) -> u32 {
+    if pcm.len() != 960 || history.len() < 6 || out.len() < 968 { return 0 }
+    let quiet = history[4]
+    let sound = for i in 0..960u64 {
+        if pcm[i] != 0 { break true }
+    } else { false }
+    if !sound && history[5] == 0 { return 0 }
+    history[4] = if sound { 0 } else { quiet + 1 }
+    let stop = end != 0 || history[4] >= 40
+    history[5] = if stop { 0 } else { 1 }
+    let number = std.bytes.load_u32_le(history, 0)
+    number = if number == 0xffff_ffff { 1 } else { number + 1 }
+    std.bytes.store_u32_le_slice(mut history, 0, number)
+    std.bytes.store_u32_le_slice(mut out, 0, number)
+    std.bytes.store_u32_le_slice(mut out, 4, if stop { 1 } else { 0 })
+    for i in 0..960u64 { out[8 + i] = pcm[i] }
+    968
+}

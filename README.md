@@ -1,6 +1,6 @@
 # Vein Remote
 
-Vein is a fast remote display, from [Blood Down Under](https://blooddownunder.dev/vein/). Text arrives exact to the pixel, film plays as video, and sound and clipboard come along. The codec is written in [Blood](https://github.com/anomalyco/blood); the servers are C and the apps are Swift.
+Vein is a fast remote display from [Blood Down Under](https://blooddownunder.dev/vein/). Share a VM, a desktop or the HDMI output of a computer connected to a NanoKVM. The codec and embedded server core are written in [Blood](https://github.com/anomalyco/blood). The Apple apps use Swift.
 
 **Status: preview.** Use it on networks you trust: the encryption handshake has had no outside review yet. What is tested and what is not: [docs/STATUS.md](docs/STATUS.md).
 
@@ -12,10 +12,12 @@ Vein is a fast remote display, from [Blood Down Under](https://blooddownunder.de
 | [`servers/windows`](servers/windows) | Shares a Windows PC |
 | [`servers/linux`](servers/linux) | Shares a Linux desktop: Hyprland, Sway, GNOME, KDE Plasma |
 | [`servers/macos`](servers/macos) | Shares a Mac |
+| [`servers/nanokvm`](servers/nanokvm) | Shares HDMI from an SG2002 NanoKVM with USB keyboard, mouse and optional stereo sound |
 | [`clients/ios`](clients/ios) | iPhone app |
 | [`clients/macos`](clients/macos) | Mac app |
 | [`clients/cli`](clients/cli) | Command-line client for Linux and Mac |
 | `libs/codec` | The tile codec, in Blood |
+| [`libs/embedded`](libs/embedded) | HEVC framing, audio, input and packet repair for embedded servers |
 | `libs/common` | Wire format and encryption, used by both ends |
 | `libs/server` | Everything a server does that does not depend on the system |
 | `libs/client` | The same for clients |
@@ -29,12 +31,15 @@ Vein is a fast remote display, from [Blood Down Under](https://blooddownunder.de
 
 - **A VM on Proxmox VE or libvirt:** [servers/qemu](servers/qemu)
 - **A Windows PC, Linux desktop or Mac:** [servers/windows](servers/windows), [servers/linux](servers/linux), [servers/macos](servers/macos)
+- **A computer connected by HDMI and USB:** [NanoKVM 2.5.4](servers/nanokvm). Install on the board over SSH, then pair your iPhone from **Settings → Vein Remote**.
 
-Then show the pairing code on that computer and read it with the iPhone's camera, or copy the key to a Mac. There are no ready-made downloads yet.
+For VM and desktop servers, show the pairing code on that computer and read it with the iPhone's camera, or copy the key to a Mac.
 
 ## Build
 
-You need Blood 0.0.22 and a C compiler. On Linux also the development files of OpenSSL and, for the command-line client, SDL 2.
+For [NanoKVM](servers/nanokvm), use `./build.sh nanokvm` on x86-64 Linux with Docker and the tools listed in its guide. It builds its own RISC-V compiler and runs the package tests.
+
+For the desktop and VM targets you need Blood 0.0.22 and a C compiler. On Linux also the development files of OpenSSL and, for the command-line client, SDL 2.
 
 ```sh
 ./build.sh codec      # first
@@ -64,9 +69,13 @@ Tiles are exact, so text stays sharp, but a moving picture in exact tiles can fi
 
 Without a chip that can encode HEVC, or with `--video off`, everything stays in tiles.
 
+### NanoKVM
+
+The [NanoKVM server](servers/nanokvm) uses the board's hardware encoder for the whole HDMI picture. It targets up to 1080p at 30 fps. The iPhone sends keyboard and pointer events to the board, which presents them as USB devices to the computer. Optional stereo audio travels over that same cable. This server has no clipboard or exact tiles.
+
 ### Encryption
 
-Traffic is encrypted (X25519 and a pre-shared key, then AES-256-GCM from OpenSSL). Blood's own cryptography is unaudited, so Vein does not use it.
+Traffic is encrypted (X25519 and a pre-shared key, then AES-256-GCM). The C servers use OpenSSL and NanoKVM uses Go's standard library.
 
 ## Measured against SPICE
 
@@ -101,4 +110,4 @@ The wire format is in [docs/PROTOCOL.md](docs/PROTOCOL.md).
 
 ## Contributing and licence
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md). MIT, Copyright (c) 2026 Upcastr. Other works in it: [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md). MIT, Copyright (c) 2026 Upcastr. The NanoKVM patch and combined NanoKVM application are under GPL version 3. See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

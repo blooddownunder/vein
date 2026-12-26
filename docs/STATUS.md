@@ -1,6 +1,6 @@
 # State of each part
 
-What has been tried, what has not, and what is missing. "Tested" means tried by us on 25 or 26 December 2026.
+What has been tried, what has not, and what is missing. "Tested" means tried by us on 25–27 December 2026.
 
 ## VM hosts
 
@@ -37,9 +37,15 @@ What GNOME and KDE taught us:
 
 Hyprland, up to 0.57.2 and its main branch of 25 December 2026, gives an empty image when asked what the pointer looks like (its issue 15895). There Vein has the pointer painted into the picture, so it moves with the picture's delay instead of at once. In the test VM Hyprland paints it into the picture itself, so this still needs a try on a real graphics chip.
 
+## Hardware KVM
+
+We tested [NanoKVM](../servers/nanokvm) on one SG2002 RISC-V board running application 2.5.4. An iPhone connected with a QR code from the board's website. HDMI video, keyboard, mouse and 48 kHz USB stereo worked together. Upgrading kept the pairing and the stock backup. We also tested account permissions, key replacement, unpairing, encoder switching and recovery from failed installs in emulation.
+
+The board sends full-screen HEVC. It targets up to 1080p at 30 fps; the VM measurements below apply only to QEMU. Other boards, application versions and clients are untested. Clipboard, exact tiles and separate cursor updates are absent. The browser's H.264 mode shares the encoder with Vein, so use MJPEG for a simultaneous web viewer.
+
 ## Missing
 
-- An outside review of the handshake. It is our own design on OpenSSL's primitives.
+- An outside review of the handshake. It is our own design using standard cryptographic libraries.
 - A key per device, which can be revoked, and a pairing code that expires. Today the code carries the one key.
 - A frozen protocol. Version 1 can still change, so use a server and a client of the same version.
 - Ready-made downloads: an apt repository, a signed Windows installer, a notarised Mac app, and the iPhone app in the App Store.

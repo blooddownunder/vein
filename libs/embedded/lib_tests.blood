@@ -1,0 +1,87 @@
+namespace nano
+
+test "stereo PCM, sequence, silence suppression, gap and restart" {
+    let pcm = [0u8; 960]
+    let history = [0u8; 6]
+    let out = [0u8; 968]
+    assert audio(pcm, 0, mut history, mut out) == 0
+    pcm[959] = 123
+    assert audio(pcm, 0, mut history, mut out) == 968
+    assert out[0] == 1 && out[4] == 0 && out[967] == 123
+    pcm[959] = 0
+    assert audio(pcm, 0, mut history, mut out) == 968
+    for i in 0..38u64 {
+        assert audio(pcm, 0, mut history, mut out) == 968
+        assert out[0] == (i + 3).to_u8()
+    }
+    assert audio(pcm, 0, mut history, mut out) == 968
+    assert out[0] == 41 && out[4] == 1
+    assert audio(pcm, 0, mut history, mut out) == 0
+    pcm[0] = 45
+    assert audio(pcm, 0, mut history, mut out) == 968 && out[0] == 42
+    pcm[0] = 0
+    assert audio(pcm, 1, mut history, mut out) == 968 && out[4] == 1
+    assert audio(pcm, 1, mut history, mut out) == 0
+}
+
+test "1080p IDR, mask and payload split; parameter sets reused on recovery" {
+    let src: [u8; 24] = [0,0,1,64,1,42, 0,0,1,66,1,42, 0,0,1,68,1,42, 0,0,1,38,1,99]
+    let cache = [0u8; 256]
+    let dst = [0u8; 4096]
+    assert mode(1, 1920, 1080, mut dst) == 12
+    assert get16(dst, 6) == 1080
+    assert video(src, mut cache, mut dst, 1120, 1, 1, 1920, 1080, 0x1234_5678_9abc_def0, 1) == 1076
+    assert std.bytes.load_u64_le(dst, 8) == 0x1234_5678_9abc_def0
+    assert get16(dst, 20) == 120 && get16(dst, 22) == 68
+    assert std.bytes.load_u32_le(dst, 24) == 1
+    assert std.bytes.load_u32_le(dst, 28) == 1020
+    assert dst[1051] == 255 && dst[1075] == 99
+    let bare = [0u8,0,1,40,1,42]
+    assert video(bare, mut cache, mut dst, 1120, 2, 1, 1920, 1080, 5, 1) == 1076
+    assert dst[1055] == 64 && dst[1073] == 40
+    let p = [0u8; 2200]
+    p[2] = 1
+    p[3] = 2
+    p[4] = 1
+    p[1088] = 123
+    assert video(p, mut cache, mut dst, 1120, 3, 1, 1920, 1080, 6, 1) == 0
+    assert video(p, mut cache, mut dst, 1120, 3, 1, 1920, 1080, 6, 0) == 2240
+    assert get16(dst, 6) == 2 && get16(dst, 1124) == 1 && dst[1128] == 123
+}
+
+test "SYN can span datagrams; overlapping and future events are not replayed" {
+    let state = [0u8; 20]
+    let dst = [0u8; 580]
+    let packet = [0u8; 20]
+    packet[4] = 1
+    packet[10] = 1
+    packet[12] = 30
+    packet[16] = 1
+    assert input(packet, mut state, mut dst) == 4 && dst[0] == 1
+    packet[10] = 0
+    packet[12] = 0
+    packet[0] = 2
+    assert input(packet, mut state, mut dst) == 4 && dst[0] == 1
+    packet[0] = 1
+    assert input(packet, mut state, mut dst) == 13 && dst[0] == 2
+    assert dst[4] == 8 && dst[7] == 4
+    assert input(packet, mut state, mut dst) == 4 && dst[0] == 2
+    packet[4] = 65
+    assert input(packet, mut state, mut dst) == 0
+}
+
+test "ACK bitmap skips received data, respects delay and retry limit" {
+    let ack = [0u8; 36]
+    let sent = [0u32; 2048]
+    let slots = [0u32; 16]
+    ack[0] = 1
+    ack[8] = 3
+    ack[24] = 1
+    ack[28] = 6
+    sent[2] = 10
+    sent[4] = 10
+    assert repair(ack, 3, 12, mut sent, mut slots) == 0
+    assert repair(ack, 3, 20, mut sent, mut slots) == 1 && slots[0] == 1
+    sent[3] = 3
+    assert repair(ack, 3, 40, mut sent, mut slots) == 0
+}

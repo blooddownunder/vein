@@ -100,7 +100,7 @@ typedef struct __attribute__((packed)) {
     uint32_t mask, lossy, total; // tiles now in video, tiles now inexact, and all
 } WireStats;
 
-// 5 ms of sound: 16-bit stereo at 48 kHz. Each is sent twice, 10 ms apart.
+// 5 ms of sound: 16-bit stereo at 48 kHz. Repeated copies have the same number.
 #define AUDIO_RATE 48000
 #define AUDIO_FRAMES 240
 enum { AUDIO_END = 1 }; // silence follows, and nothing is sent until it ends

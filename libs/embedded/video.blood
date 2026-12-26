@@ -1,0 +1,97 @@
+namespace nano
+
+priv fn get16(src: [u8], p: u64) -> u32 {
+    src[p].to_u32() | (src[p + 1].to_u32() << 8)
+}
+
+priv fn put16(mut dst: [u8], p: u64, v: u32) {
+    dst[p] = (v & 255).to_u8()
+    dst[p + 1] = ((v >> 8) & 255).to_u8()
+}
+
+@export("nv_mode")
+pub fn mode(id: u32, w: u32, h: u32, mut out: [u8]) -> u32 {
+    if id == 0 || w == 0 || h == 0 || w > 1920 || h > 1080 || out.len() < 12 { return 0 }
+    std.bytes.store_u32_le_slice(mut out, 0, id)
+    put16(mut out, 4, w)
+    put16(mut out, 6, h)
+    std.bytes.store_u32_le_slice(mut out, 8, 30000)
+    12
+}
+
+// Find Annex B start codes of either length. Save the parameter-set prefix
+// of an IDR for encoders that only emit it on their first picture.
+priv fn classify(src: [u8], mut cache: [u8]) -> u32 {
+    let sets = 0u32
+    let i = 0u64
+    while i + 5 < src.len() {
+        if src[i] != 0 || src[i + 1] != 0 || src[i + 2] != 1 {
+            i += 1
+            continue
+        }
+        let t = (src[i + 3].to_u32() >> 1) & 63
+        if t >= 32 && t <= 34 { sets |= 1u32 << (t - 32) }
+        if t < 32 {
+            if t != 19 && t != 20 && t != 21 { return 1 }
+            if sets == 7 {
+                if i + 4 <= cache.len() {
+                    std.bytes.store_u32_le_slice(mut cache, 0, i.to_u32())
+                    for j in 0..i { cache[4 + j] = src[j] }
+                }
+                return 2
+            }
+            if sets == 0 && std.bytes.load_u32_le(cache, 0) != 0 { return 3 }
+            return 0
+        }
+        i += 5
+    }
+    0
+}
+
+// Contiguous WireVideo bodies, all but the last exactly payload bytes.
+// The first part always holds the complete header and mask at 1080p.
+@export("nv_video")
+pub fn video(src: [u8], mut cache: [u8], mut out: [u8], payload: u32, picture: u32, id: u32,
+             w: u32, h: u32, asof: u64, need_key: u32) -> u32 {
+    if src.len() > 1048576 || cache.len() < 4 || payload < 1120 || payload > 1420 ||
+        picture == 0 || id == 0 || w == 0 || h == 0 || w > 1920 || h > 1080 { return 0 }
+    let kind = classify(src, mut cache)
+    if kind == 0 || (kind == 1 && need_key != 0) { return 0 }
+    let prefix = if kind == 3 { std.bytes.load_u32_le(cache, 0).to_u64() } else { 0u64 }
+    if prefix + 4 > cache.len() { return 0 }
+    let cols = (w + 15) / 16
+    let rows = (h + 15) / 16
+    let tiles = cols * rows
+    let mask = if kind == 1 { 0u32 } else { (tiles + 7) / 8 }
+    let head = 24 + mask.to_u64()
+    let bytes = head + prefix + src.len()
+    let chunk = payload.to_u64() - 8
+    let parts = (bytes + chunk - 1) / chunk
+    if bytes + parts * 8 > out.len() { return 0 }
+    std.bytes.store_u32_le_slice(mut out, 8, (asof & 0xffff_ffff).to_u32())
+    std.bytes.store_u32_le_slice(mut out, 12, (asof >> 32).to_u32())
+    std.bytes.store_u32_le_slice(mut out, 16, id)
+    put16(mut out, 20, cols)
+    put16(mut out, 22, rows)
+    std.bytes.store_u32_le_slice(mut out, 24, if kind == 1 { 0 } else { 1 })
+    std.bytes.store_u32_le_slice(mut out, 28, mask)
+    for i in 0..mask.to_u64() { out[32 + i] = 255 }
+    if mask > 0 && tiles % 8 != 0 { out[31 + mask.to_u64()] = ((1u32 << (tiles % 8)) - 1).to_u8() }
+    let pos = head
+    for part in 0..parts {
+        let off = part * payload.to_u64()
+        std.bytes.store_u32_le_slice(mut out, off, picture)
+        put16(mut out, off + 4, part.to_u32())
+        put16(mut out, off + 6, parts.to_u32())
+        let end = (part + 1) * chunk
+        if end > bytes { end = bytes }
+        let dst = pos + 8 * (part + 1)
+        while pos < end {
+            let i = pos - head
+            out[dst] = if i < prefix { cache[4 + i] } else { src[i - prefix] }
+            pos += 1
+            dst += 1
+        }
+    }
+    (bytes + parts * 8).to_u32()
+}

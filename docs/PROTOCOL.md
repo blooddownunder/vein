@@ -58,7 +58,7 @@ Pictures build on each other, so the client decodes them in order. A lost part i
 
 ## Sound
 
-16-bit stereo at 48 kHz, 240 frames a packet, numbered from 1. Each is sent twice, 10 ms apart; the client drops the second by its number. After 200 ms of silence the server marks a packet END and sends nothing until sound returns.
+16-bit stereo at 48 kHz, 240 frames a packet, numbered from 1. The desktop and VM servers send each twice, 10 ms apart. The NanoKVM server sends one copy and uses the ACK bitmap to resend missing packets. The client discards duplicates by audio number. After 200 ms of silence the server marks a packet END and sends nothing until sound returns.
 
 ## Clipboard
 

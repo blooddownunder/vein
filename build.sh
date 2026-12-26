@@ -1,18 +1,23 @@
 #!/bin/sh
-# Builds into build/. usage: build.sh [codec|qemu|linux|cli|drive|ios|all]
-#   codec   the tile codec (needs Blood). Everything else needs it first
+# Builds into build/. usage: build.sh [codec|qemu|linux|cli|drive|ios|nanokvm|all]
+#   codec   the tile codec (needs Blood)
 #   qemu    veind, the server for QEMU VMs (Linux)
 #   linux   vein-server, which shares the Linux desktop it runs on
 #   cli     vein, the command-line client (Linux or Mac)
 #   drive   the scripted test client
 #   ios     the codec for the iPhone and its simulator, into apple/lib/ (on a Mac)
+#   nanokvm build and check the NanoKVM 2.5.4 server (Linux x86-64, Docker)
 #   all     codec, cli and, on Linux, qemu
 # The Apple apps: apple/build.sh. The Windows programs: tools/windows/.
 set -eu
 cd "$(dirname "$0")"
 mkdir -p build
 what=${1:-all}
-case $what in codec|qemu|linux|cli|drive|ios|all) ;; *) sed -n '2,10p' "$0" >&2; exit 2 ;; esac
+case $what in
+    nanokvm) exec ./servers/nanokvm/build.sh ;;
+    codec|qemu|linux|cli|drive|ios|all) ;;
+    *) sed -n '2,11p' "$0" >&2; exit 2 ;;
+esac
 want() { [ "$what" = "$1" ] || { [ "$what" = all ] && [ "${2:-}" = all ]; }; }
 CC=${CC:-cc} os=$(uname)
 CFLAGS="-std=gnu11 -O2 -Wall -Wextra -Ibuild -Ilibs/common -Ilibs/server -Ithird_party"

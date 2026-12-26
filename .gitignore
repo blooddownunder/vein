@@ -1,5 +1,6 @@
 /build/
 /libs/codec/.blood/
+/libs/embedded/.blood/
 /.toolchain/
 # Made by the build
 /apple/build/

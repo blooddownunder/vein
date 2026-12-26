@@ -1,0 +1,91 @@
+namespace nano
+
+// Linux KEY_* (up to KEY_COMPOSE) -> USB keyboard usage. Modifiers are
+// usages E0..E7; zero means the boot keyboard has no corresponding key.
+priv fn usage(code: u32) -> u8 {
+    let keys: [u8; 128] = [
+        0,41,30,31,32,33,34,35,36,37,38,39,45,46,42,43,
+        20,26,8,21,23,28,24,12,18,19,47,48,40,224,4,22,
+        7,9,10,11,13,14,15,51,52,53,225,49,29,27,6,25,
+        5,17,16,54,55,56,229,85,226,44,57,58,59,60,61,62,
+        63,64,65,66,67,83,71,95,96,97,86,92,93,94,87,89,
+        90,91,98,99,0,0,100,68,69,0,0,0,0,0,0,0,
+        88,228,84,70,230,0,74,82,75,80,79,77,81,78,73,76,
+        0,0,0,0,0,103,0,72,0,0,0,0,0,227,231,101
+    ]
+    if code < 128 { keys[code.to_u64()] } else { 0 }
+}
+
+priv fn key(mut state: [u8], k: u8, down: bool) {
+    if k == 0 { return }
+    if k >= 224 {
+        let bit = 1u8 << (k - 224)
+        if down { state[4] |= bit } else { state[4] &= 255 ^ bit }
+        return
+    }
+    let free = 12u64
+    for i in 6u64..12u64 {
+        if state[i] == k {
+            if !down { state[i] = 0 }
+            return
+        }
+        if state[i] == 0 && free == 12 { free = i }
+    }
+    if down && free < 12 { state[free] = k }
+}
+
+// WireInput contains a possibly overlapping prefix of unacknowledged events.
+// State = next:u32, keyboard[8], absolute mouse[6], pending SYN flags[2].
+// Result = WireInputAck, followed by length-prefixed reports. A split SYN
+// remains pending for the next packet, even across the 64-event boundary.
+@export("nv_input")
+pub fn input(src: [u8], mut state: [u8], mut out: [u8]) -> u32 {
+    if src.len() < 8 || state.len() < 20 || out.len() < 580 { return 0 }
+    let n = std.bytes.load_u32_le(src, 4).to_u64()
+    if n > 64 || src.len() != 8 + n * 12 { return 0 }
+    let next = std.bytes.load_u32_le(state, 0)
+    let skip = next.wrapping_sub(std.bytes.load_u32_le(src, 0)).to_u64()
+    let at = 4u64
+    let i = skip
+    while i < n {
+        let p = 8 + i * 12
+        let dev = get16(src, p)
+        let kind = get16(src, p + 2)
+        let code = get16(src, p + 4)
+        let v = std.bytes.load_u32_le(src, p + 8)
+        next = next.wrapping_add(1)
+        i += 1
+        if dev > 1 { continue }
+        let dirty = 18 + dev.to_u64()
+        if kind == 0 && code == 0 {
+            if state[dirty] == 0 { continue }
+            let base = if dev == 0 { 4u64 } else { 12u64 }
+            let size = if dev == 0 { 8u64 } else { 6u64 }
+            out[at] = size.to_u8()
+            for j in 0..size { out[at + 1 + j] = state[base + j] }
+            at += size + 1
+            state[dirty] = 0
+            if dev == 1 { state[17] = 0 }
+        } else if dev == 0 && kind == 1 && v <= 1 {
+            key(mut state, usage(code), v == 1)
+            state[dirty] = 1
+        } else if dev == 1 && kind == 3 && code < 2 {
+            let pos = if v > 0x7fff_ffff { 0u32 } else if v > 32767 { 32767u32 } else { v }
+            put16(mut state, 13 + 2 * code.to_u64(), pos)
+            state[dirty] = 1
+        } else if dev == 1 && kind == 1 && code >= 272 && code <= 274 && v <= 1 {
+            let bit = 1u8 << (code - 272).to_u8()
+            if v == 1 { state[12] |= bit } else { state[12] &= 255 ^ bit }
+            state[dirty] = 1
+        } else if dev == 1 && kind == 2 && code == 8 {
+            // The client also supplies REL_WHEEL_HI_RES. Count ticks only once.
+            let tick = if v <= 127 || v >= 0xffff_ff81 { (v & 255).to_u8() }
+                else if v > 0x7fff_ffff { 129u8 } else { 127u8 }
+            state[17] = tick
+            state[dirty] = 1
+        }
+    }
+    std.bytes.store_u32_le_slice(mut state, 0, next)
+    std.bytes.store_u32_le_slice(mut out, 0, next)
+    at.to_u32()
+}
