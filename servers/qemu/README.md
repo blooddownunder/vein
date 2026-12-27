@@ -19,6 +19,7 @@ sudo vein key 104 --qr                       # a code for the iPhone camera; wit
 Then shut the VM down and start it again. `vein list` shows the VMs and who is connected, `vein detach 104` gives the old display back, and `vein attach 104 --help` lists port, mode and sound. The settings are in `/etc/vein/104.conf`.
 
 - `vein attach` keeps what is in the VM's `args:` line or XML, and removing the package gives every VM its old display back.
+- On libvirt, Vein replaces the SPICE or VNC console. `vein detach` restores the console, its audio devices and SPICE channels. The QEMU guest agent stays connected through its own channel.
 - On Proxmox a clone, a restored backup or a VM from another node gets its own key and port. Keys belong to the node, so after moving a VM, pair again.
 - Live migration and snapshots with memory do not work while a VM has a Vein display: QEMU refuses them. Backups and disk snapshots do.
 - NUMA is refused, and memory hotplug with it.

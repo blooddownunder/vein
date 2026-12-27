@@ -108,7 +108,8 @@ def forget(vm):
 
 def state_read(vm):
     try:
-        return json.load(open(state_path(vm)))
+        with open(state_path(vm)) as f:
+            return json.load(f)
     except FileNotFoundError:
         return {}
 
@@ -322,6 +323,44 @@ class Libvirt:
     def has(self, vm):
         return self.strip(self.xml(vm))
 
+    @staticmethod
+    def take_console(dev):
+        """QEMU cannot put a SPICE or VNC console on the vhost-user GPU.
+        Keep its dependent devices together for detach, including any SPICE
+        audio card. Keep the guest agent and unrelated audio devices in place.
+        """
+        consoles = [g for g in dev.findall("graphics") if g.get("type") in ("spice", "vnc")]
+        if not consoles:
+            return []
+        audio = {a.get("id"): a.get("type") for a in dev.findall("audio")}
+        default = next(iter(audio)) if len(audio) == 1 else None
+        saved = []
+        for i, node in enumerate(list(dev)):
+            kind = node.get("type")
+            if node.tag == "sound":
+                ref = node.find("audio")
+                if audio.get(default if ref is None else ref.get("id")) not in ("spice", "none"):
+                    continue
+            elif node.tag == "audio" and kind == "spice":
+                # Without graphics libvirt creates a "none" backend. Give it
+                # the same id so other references (e.g. a bell) remain valid.
+                dev.append(ET.Element("audio", id=node.get("id"), type="none"))
+            elif node not in consoles and kind not in ("spicevmc", "spiceport"):
+                continue
+            saved.append((i, ET.tostring(node, encoding="unicode")))
+            dev.remove(node)
+        return saved
+
+    @staticmethod
+    def put_console(dev, saved):
+        for i, text in saved:
+            node = ET.fromstring(text)
+            if node.tag == "audio":
+                for a in dev.findall("audio"):
+                    if a.get("id") == node.get("id") and a.get("type") == "none":
+                        dev.remove(a)
+            dev.insert(i, node)
+
     def attach(self, vm, fresh):
         root = self.xml(vm)
         if root.find("os/type").get("arch") != "x86_64":
@@ -329,9 +368,15 @@ class Libvirt:
         self.strip(root)
         dev = root.find("devices")
         mem = root.find("memoryBacking")
-        if fresh:
-            write(state_path(vm), json.dumps({"video": [ET.tostring(v, encoding="unicode") for v in dev.findall("video")],
-                                              "memoryBacking": None if mem is None else ET.tostring(mem, encoding="unicode")}))
+        console = self.take_console(dev)
+        if fresh or console:
+            # An older Vein installation may still have its console.
+            saved = {} if fresh else state_read(vm)
+            if fresh:
+                saved["video"] = [ET.tostring(v, encoding="unicode") for v in dev.findall("video")]
+                saved["memoryBacking"] = None if mem is None else ET.tostring(mem, encoding="unicode")
+            saved["console"] = console
+            write(state_path(vm), json.dumps(saved))
         for v in dev.findall("video"): dev.remove(v)
         ET.SubElement(ET.SubElement(dev, "video"), "model", type="none")
         # Vein reads the picture from the VM's memory, so that must be shared.
@@ -357,6 +402,7 @@ class Libvirt:
         if none:
             for v in none: dev.remove(v)
             for v in s.get("video") or ['<video><model type="virtio"/></video>']: dev.append(ET.fromstring(v))
+        self.put_console(dev, s.get("console", []))
         mem = root.find("memoryBacking")
         if mem is not None and "memoryBacking" in s:
             at = list(root).index(mem)
@@ -492,4 +538,5 @@ def main():
         sys.exit(130)
 
 
-main()
+if __name__ == "__main__":
+    main()
