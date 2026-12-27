@@ -123,6 +123,7 @@ struct ConnectionForm: View {
     @State var connection: Connection
     @State private var key = ""
     @State private var choosing = false
+    @State private var invalidPaste = false
 
     private var keyOK: Bool { key.isEmpty ? KeyStore.get(connection.id) != nil : KeyStore.parse(key) != nil }
 
@@ -133,6 +134,13 @@ struct ConnectionForm: View {
             TextField("Port", value: $connection.port, format: .number.grouping(.never))
             HStack {
                 SecureField("Key", text: $key, prompt: Text(KeyStore.get(connection.id) == nil ? "64 hex digits" : "Saved"))
+                Button("Paste Key") {
+                    guard let text = NSPasteboard.general.string(forType: .string), KeyStore.parse(text) != nil else {
+                        invalidPaste = true
+                        return
+                    }
+                    key = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
                 Button("Choose File…") { choosing = true }
             }
             if !key.isEmpty, !keyOK { Text("A key is exactly 64 hex digits.").foregroundStyle(Blood.hot) }
@@ -140,6 +148,11 @@ struct ConnectionForm: View {
         }
         .formStyle(.grouped).bloodForm()
         .frame(width: 500)
+        .alert("No valid key on the clipboard", isPresented: $invalidPaste) {
+            Button("OK") {}
+        } message: {
+            Text("Copy the 64 hex digits of the pairing key, then click Paste Key again.")
+        }
         .fileImporter(isPresented: $choosing, allowedContentTypes: [.data]) { r in
             if let u = try? r.get(), let t = try? String(contentsOf: u, encoding: .utf8) { key = t.trimmingCharacters(in: .whitespacesAndNewlines) }
         }
