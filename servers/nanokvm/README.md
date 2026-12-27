@@ -14,7 +14,7 @@ cd vein
 ./build.sh nanokvm
 ```
 
-This target builds its own Blood compiler. You can set `BLOOD_SEED_ARCHIVE` to the absolute path of the official Blood 0.0.22 Linux x86-64 tarball, or let the build download it. The build checks the SHA-256 either way. To select different executables set `QEMU_RISCV64` or `LLVM_OBJCOPY`.
+This target builds its own Blood compiler. You can set `BLOOD_SEED_ARCHIVE` to the absolute path of the official Blood 0.0.24 Linux x86-64 tarball, or let the build download it. The build checks the SHA-256 either way. To select different executables set `QEMU_RISCV64` or `LLVM_OBJCOPY`.
 
 The build checks the package in emulation and writes `vein-nanokvm-2.5.4-riscv64.tar.gz`, the matching `vein-nanokvm-2.5.4-source.tar.gz` and their `.sha256` files to `build/nanokvm/`. It never contacts a board.
 
@@ -71,7 +71,7 @@ This verifies the saved originals, restores all three files and restarts the sto
 
 ## Source and tests
 
-The build applies the patches in `servers/nanokvm/patches/` to [NanoKVM 2.5.4](https://github.com/sipeed/NanoKVM/tree/d8553cf40b476c7d1b3398dbd2a9ccc21cc07cec) and [Blood 0.0.22](https://github.com/anomalyco/blood/tree/0d07ddcf89721ce27cff19f8a346029fc0f28937). The modified NanoKVM application and its patch are under GPL version 3. See [third-party notices](../../THIRD-PARTY-NOTICES.md). The SDK libraries already on the board stay there.
+The build applies the patches in `servers/nanokvm/patches/` to [NanoKVM 2.5.4](https://github.com/sipeed/NanoKVM/tree/d8553cf40b476c7d1b3398dbd2a9ccc21cc07cec) and [Blood 0.0.24](https://github.com/anomalyco/blood/tree/41b020de0f8213cccfbd1d538d937ca0eb4b9c1a). The modified NanoKVM application and its patch are under GPL version 3. See [third-party notices](../../THIRD-PARTY-NOTICES.md). The SDK libraries already on the board stay there.
 
 The [embedded Blood library](../../libs/embedded/README.md) handles HEVC framing, sound, feedback and input. The Go server uses the shared Vein wire definitions, standard-library cryptography and NanoKVM accounts. The C++ capture service owns the encoder.
 

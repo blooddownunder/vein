@@ -9,7 +9,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install Blood
-        env: { V: 0.0.22 }
+        env: { V: 0.0.24 }
         run: |
           mkdir "$RUNNER_TEMP/blood" && cd "$RUNNER_TEMP/blood"
           u=https://github.com/anomalyco/blood/releases/download/v$V f=blood-$V-linux-x86_64.tar.gz

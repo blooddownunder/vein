@@ -17,13 +17,15 @@ test -f "$BLOOD_SRC/compiler/codegen/target_profile.blood"
 mkdir -p "$out"/{lib,toolchain}
 
 # The release bootstraps the patched compiler. Only the latter builds RV64.
-archive=${BLOOD_SEED_ARCHIVE:-$VEIN_SRC/build/nanokvm/blood-0.0.22-linux-x86_64.tar.gz}
+version=0.0.24
+seed_name=blood-$version-linux-x86_64.tar.gz
+archive=${BLOOD_SEED_ARCHIVE:-$VEIN_SRC/build/nanokvm/$seed_name}
 if [[ ! -f $archive && -z ${BLOOD_SEED_ARCHIVE:-} ]]; then
-    curl -fL --retry 2 https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-linux-x86_64.tar.gz \
+    curl -fL --retry 2 "https://github.com/anomalyco/blood/releases/download/v$version/$seed_name" \
         -o "$archive.part"
     mv "$archive.part" "$archive"
 fi
-printf '%s  %s\n' f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b "$archive" | sha256sum -c -
+printf '%s  %s\n' e17a873659d8efbc8b772a50fdfda5d4caa34918f03d69b7bbc519028aceda94 "$archive" | sha256sum -c -
 seed=$(mktemp -d "$out/seed.XXXXXXXX")
 trap 'rm -rf "$seed"' EXIT
 tar -xzf "$archive" -C "$seed"
