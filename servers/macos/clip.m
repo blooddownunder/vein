@@ -4,11 +4,11 @@
 #include "mac_clip.h"
 
 static NSInteger seen = -1;
-static bool on;
+static NSTimer *timer;
 
 static void look(void) {
     NSPasteboard *b = NSPasteboard.generalPasteboard;
-    if (!on || b.changeCount == seen) return;
+    if (b.changeCount == seen) return;
     seen = b.changeCount;
     // Password managers mark what must not leave this program.
     for (NSString *t in b.types)
@@ -28,15 +28,16 @@ static void look(void) {
     server_unlock();
 }
 
-void mac_clip_start(void) {
-    [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *t) { (void)t; look(); }];
-}
-
 void mac_clip_on(bool now) {
     dispatch_async(dispatch_get_main_queue(), ^{
-        // What was copied before the client came stays here.
-        if (now && !on) seen = NSPasteboard.generalPasteboard.changeCount;
-        on = now;
+        if (!now) {
+            [timer invalidate];
+            timer = nil;
+        } else if (!timer) {
+            // What was copied before the client came stays here.
+            seen = NSPasteboard.generalPasteboard.changeCount;
+            timer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *t) { (void)t; look(); }];
+        }
     });
 }
 

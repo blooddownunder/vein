@@ -21,7 +21,7 @@ static struct {
     size_t w, h;
     double scale;
     uint64_t last;
-    dispatch_source_t tick;
+    dispatch_source_t tick, pointerTick;
     IOPMAssertionID awake;
     // Only on the pointer's timer.
     uint32_t shape[CURSOR_SIDE * CURSOR_SIDE];
@@ -31,6 +31,7 @@ static struct {
 } C;
 
 static void start(void);
+static void start_timers(void);
 
 // The chosen screen while it is there, or else the main one.
 static CGDirectDisplayID which(void) { return C.wanted && CGDisplayIsActive(C.wanted) ? C.wanted : CGMainDisplayID(); }
@@ -44,6 +45,11 @@ static void drop_front(void) {
 }
 
 static void stop(void) {
+    if (C.tick) {
+        dispatch_source_cancel(C.tick);
+        dispatch_source_cancel(C.pointerTick);
+        C.tick = C.pointerTick = nil;
+    }
     SCStream *s = C.stream;
     C.stream = nil;
     if (s) [s stopCaptureWithCompletionHandler:^(NSError *e) { (void)e; }];
@@ -162,6 +168,7 @@ static void start(void) {
             [s addStreamOutput:C.taker type:SCStreamOutputTypeScreen sampleHandlerQueue:C.q error:&e];
             [s addStreamOutput:C.taker type:SCStreamOutputTypeAudio sampleHandlerQueue:C.sound_q error:&e];
             C.stream = s, C.whole = true;
+            start_timers();
             [s startCaptureWithCompletionHandler:^(NSError *bad) {
                 dispatch_async(C.q, ^{
                     if (s != C.stream) return;
@@ -231,19 +238,23 @@ static void look(void) {
     }
 }
 
-void mac_screen_start(void) {
-    C.q = dispatch_queue_create("vein.screen", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
-    C.sound_q = dispatch_queue_create("vein.sound", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
-    C.taker = [Taker new];
+// Only a live capture needs screen checks and pointer updates. Both timers
+// are created and cancelled on C.q, even when a display change restarts it.
+static void start_timers(void) {
     C.tick = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, C.q);
     dispatch_source_set_timer(C.tick, DISPATCH_TIME_NOW, NSEC_PER_SEC / 4, NSEC_PER_SEC / 20);
     dispatch_source_set_event_handler(C.tick, ^{ look(); });
     dispatch_resume(C.tick);
-    static dispatch_source_t t;
-    t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
-    dispatch_source_set_timer(t, DISPATCH_TIME_NOW, NSEC_PER_SEC / 60, NSEC_PER_MSEC);
-    dispatch_source_set_event_handler(t, ^{ if (C.stream) pointer(); });
-    dispatch_resume(t);
+    C.pointerTick = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    dispatch_source_set_timer(C.pointerTick, DISPATCH_TIME_NOW, NSEC_PER_SEC / 60, NSEC_PER_MSEC);
+    dispatch_source_set_event_handler(C.pointerTick, ^{ if (C.stream) pointer(); });
+    dispatch_resume(C.pointerTick);
+}
+
+void mac_screen_start(void) {
+    C.q = dispatch_queue_create("vein.screen", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
+    C.sound_q = dispatch_queue_create("vein.sound", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
+    C.taker = [Taker new];
 }
 
 void mac_screen_display(uint32_t id) {

@@ -18,6 +18,8 @@ cp apple/local.env.example apple/local.env   # then put your Apple team in it
 
 To sign with your own team, also change the `co.upcastr` identifiers in `project.yml` and the scripts.
 
-The apps share one look, in `libs/apple/BloodTheme.swift` and `libs/apple/Blood.metal`: black, blood red, Anton and OpenMono (both OFL, licences in the app), after blood-lang.org. The moving parts are shaders. They pause during a session and stand still with Reduce Motion. `apple/icon.swift` draws the icon.
+The apps share one look, in `libs/apple/BloodTheme.swift` and `libs/apple/Blood.metal`: black, blood red, Anton and OpenMono (both OFL, licences in the app), after blood-lang.org. The moving parts are shaders. They pause during a session and stand still with Reduce Motion. On the Mac, the window decorations play one 3.2-second cycle when focused, then stop refreshing. `apple/icon.swift` draws the icon.
+
+After building `mac-debug` and `server-debug`, run `swift apple/tools/idle.swift` on a Mac with Reduce Motion off. It opens each debug window with sharing off, simulates focus for the animations and checks that idle CPU stays below 2% of one core.
 
 `apple/tools/probe.sh` builds the same client code without a window for macOS. It prints rates and can save the picture.

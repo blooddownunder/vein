@@ -41,7 +41,6 @@ bool mac_share_start(const uint8_t key[32], uint16_t port, bool stats) {
     once = true;
     mac_input_start();
     mac_screen_start();
-    mac_clip_start();
     ServerConfig c = {.port = port, .hz = 60, .workers = -1, .lossy = -1, .stats = stats, .input = mac_input, .input_release = mac_input_release,
                       .clip = mac_clip_put, .connected = connected};
     memcpy(c.psk, key, 32);

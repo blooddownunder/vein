@@ -72,11 +72,10 @@ struct ConnectionList: View {
     @Environment(\.openWindow) private var openWindow
     @State private var editing: Connection?
     @State private var selected: UUID?
-    @Environment(\.controlActiveState) private var active
 
     var body: some View {
         VStack(spacing: 0) {
-            Masthead(paused: active == .inactive || editing != nil).frame(height: 270)
+            Masthead(paused: editing != nil).frame(height: 270)
             List(store.list, selection: $selected) { c in
                 HStack(spacing: 0) {
                     if KeyStore.get(c.id) == nil { Button { editing = c } label: { ConnectionRow(connection: c).contentShape(.rect) }.accessibilityHint("Opens its settings") }
@@ -103,7 +102,7 @@ struct ConnectionList: View {
             .overlay(alignment: .top) { Rectangle().fill(Blood.rule).frame(height: 1) }
         }
         .ignoresSafeArea(edges: .top)
-        .background { Tide(paused: active == .inactive || editing != nil) }
+        .background { Tide(paused: editing != nil) }
         .frame(minWidth: 460, minHeight: 440)
         .tint(Blood.hot).preferredColorScheme(.dark)
         .sheet(item: $editing) { ConnectionForm(connection: $0) }

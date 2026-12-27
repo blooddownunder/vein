@@ -3,7 +3,6 @@ import SwiftUI
 
 struct ServerWindow: View {
     @EnvironmentObject private var share: Share
-    @Environment(\.controlActiveState) private var active
     @State private var copied = false
     @State private var pairing = false
     @State private var addresses = Net.addresses()
@@ -11,7 +10,7 @@ struct ServerWindow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Masthead(paused: active == .inactive, size: 64).frame(height: 220)
+            Masthead(paused: pairing, size: 64).frame(height: 220)
             VStack(alignment: .leading, spacing: 18) {
                 HStack {
                     VStack(alignment: .leading, spacing: 3) {

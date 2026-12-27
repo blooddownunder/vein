@@ -92,10 +92,37 @@ struct Flowing<Content: View>: View {
     var paused = false, pace = 60.0
     @ViewBuilder let content: (Double) -> Content
     @Environment(\.accessibilityReduceMotion) private var still
+    #if os(macOS)
+    @Environment(\.controlActiveState) private var active
+    @State private var frozenTime: Double?
+
+    private var resting: Bool {
+        #if DEBUG
+        // Measure a focused window without taking focus from the person running the test.
+        if ProcessInfo.processInfo.environment["VEIN_TEST_ACTIVE"] == "1" { return paused }
+        #endif
+        return paused || active == .inactive
+    }
+    #endif
+
     var body: some View {
         Group {
             if still { content(Blood.stillTime) } else {
+                #if os(macOS)
+                // A focused window can sit overnight. Show one drop cycle, then
+                // stop scheduling display updates until the window is active again.
+                TimelineView(.animation(minimumInterval: 1 / pace, paused: resting || frozenTime != nil)) { t in
+                    content(frozenTime ?? Blood.seconds(t.date))
+                }
+                .task(id: resting) {
+                    guard !resting else { return }
+                    frozenTime = nil
+                    do { try await Task.sleep(for: .seconds(3.2)) } catch { return }
+                    frozenTime = Blood.seconds(.now)
+                }
+                #else
                 TimelineView(.animation(minimumInterval: 1 / pace, paused: paused)) { t in content(Blood.seconds(t.date)) }
+                #endif
             }
         }
         .allowsHitTesting(false).accessibilityHidden(true)
