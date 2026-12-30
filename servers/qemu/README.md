@@ -11,7 +11,7 @@
 ## Install and use
 
 ```sh
-sudo apt install ./vein_0.1.0_amd64.deb      # made by tools/deb.sh
+sudo apt install ./vein_0.1.1_amd64.deb      # made by tools/deb.sh
 sudo vein attach 104                         # libvirt: the VM's name
 sudo vein key 104 --qr                       # a code for the iPhone camera; without --qr, the key as text
 ```

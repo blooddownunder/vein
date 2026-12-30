@@ -39,7 +39,7 @@ For VM and desktop servers, show the pairing code on that computer and read it w
 
 For [NanoKVM](servers/nanokvm), use `./build.sh nanokvm` on x86-64 Linux with Docker and the tools listed in its guide. It builds its own RISC-V compiler and runs the package tests.
 
-For the desktop and VM targets you need [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26) and a C compiler. On Linux also the development files of OpenSSL and, for the command-line client, SDL 2.
+For the desktop and VM targets you need [Blood 0.0.27](https://github.com/anomalyco/blood/releases/tag/v0.0.27) and a C compiler. On Linux also the development files of OpenSSL and, for the command-line client, SDL 2.
 
 ```sh
 ./build.sh codec      # first
@@ -100,7 +100,7 @@ Ryzen 9 9950X with other VMs running, 4 encoder threads, two runs each. A real n
 - Without video, when a full link holds motion below 60 frames/s, tiles that keep changing go lossy if that is faster. They return to exact pixels when motion stops.
 - No 3D acceleration, passed-through GPU, microphone, USB redirection, second screen or live resize yet.
 - One client at a time. A new client with the key takes over.
-- Blood is pre-alpha. The build is tied to 0.0.26.
+- Blood is pre-alpha. The build is tied to 0.0.27.
 
 ## Tests
 

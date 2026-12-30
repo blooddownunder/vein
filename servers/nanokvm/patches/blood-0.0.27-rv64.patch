@@ -1,8 +1,8 @@
 diff --git a/compiler/asm/native/gap.blood b/compiler/asm/native/gap.blood
-index bcf7dfa..461b5dc 100644
+index 134f0bf..32a8c3e 100644
 --- a/compiler/asm/native/gap.blood
 +++ b/compiler/asm/native/gap.blood
-@@ -262,6 +262,7 @@ pub fn NativeGap.text(g: NativeGap, on: LlvmTarget) -> str {
+@@ -263,6 +263,7 @@ pub fn NativeGap.text(g: NativeGap, on: LlvmTarget) -> str {
          .X86_64 => "x64"
          .Aarch64 => "arm64"
          .Wasm32 => "wasm32"
@@ -11,7 +11,7 @@ index bcf7dfa..461b5dc 100644
      match g {
          .Layout(ty) => "$prefix: type $ty has no native layout"
 diff --git a/compiler/codegen/abi.blood b/compiler/codegen/abi.blood
-index 99fa206..23d3dad 100644
+index 2304387..62847c6 100644
 --- a/compiler/codegen/abi.blood
 +++ b/compiler/codegen/abi.blood
 @@ -9,6 +9,7 @@ pub enum CAbi {
@@ -31,7 +31,7 @@ index 99fa206..23d3dad 100644
  }
  
 diff --git a/compiler/codegen/c_ffi.blood b/compiler/codegen/c_ffi.blood
-index 97b945b..f5d4bae 100644
+index d5a20a1..060c396 100644
 --- a/compiler/codegen/c_ffi.blood
 +++ b/compiler/codegen/c_ffi.blood
 @@ -14,7 +14,7 @@ priv const C_TARGET_INT_DEF_TAG: u64 = 0x1_0000_0000u64
@@ -258,7 +258,7 @@ index af00276..4aebc48 100644
              .Aarch64 if p.os is .Linux => .Some("-march=armv8.2-a+dotprod+lse"),
              .Aarch64 if p.os is .Windows => .Some("-march=armv8-a+lse+crypto"),
 diff --git a/compiler/drive/build/targets.blood b/compiler/drive/build/targets.blood
-index c550aed..3ddd9f7 100644
+index 6bd4d39..0e4dac1 100644
 --- a/compiler/drive/build/targets.blood
 +++ b/compiler/drive/build/targets.blood
 @@ -315,6 +315,9 @@ pub fn qv2_link_refusal(kind: blood.drive_core.LinkKind, target: str, emit_heade
@@ -272,7 +272,7 @@ index c550aed..3ddd9f7 100644
          return .Some("Apple app targets build static archives only: pass --staticlib")
      }
 diff --git a/compiler/drive/build/targets_tests.blood b/compiler/drive/build/targets_tests.blood
-index bcf3fc6..4deee9c 100644
+index 0a3d6e2..4c36f3b 100644
 --- a/compiler/drive/build/targets_tests.blood
 +++ b/compiler/drive/build/targets_tests.blood
 @@ -778,6 +778,77 @@ test "K2 --cdylib links ordered @export roots with a C header, warms through obj
@@ -493,10 +493,10 @@ index 910a3de..2a8814a 100644
      let oses: [str; 9] = ["darwin", "linux", "windows", "wasi", "unknown", "ios", "tvos", "xros", "watchos"]
      let envs: [str; 10] = ["", "gnu", "musl", "msvc", "darwin", "wasm", "simulator", "macabi", "android", "android28"]
 diff --git a/compiler/drive_core/toolchain/link_toolchain.blood b/compiler/drive_core/toolchain/link_toolchain.blood
-index 418449f..4106126 100644
+index d5a07cb..619f4b0 100644
 --- a/compiler/drive_core/toolchain/link_toolchain.blood
 +++ b/compiler/drive_core/toolchain/link_toolchain.blood
-@@ -966,7 +966,7 @@ priv fn low_line_elf_output_contradicts(after: str, arch: compiler.TargetArch) -
+@@ -986,7 +986,7 @@ priv fn low_line_elf_output_contradicts(after: str, arch: compiler.TargetArch) -
              || after.contains("armelf")
              || after.contains("arm output")
              || (after.contains("i386") && !after.contains("x86-64"))
@@ -582,7 +582,7 @@ index 6a4fff0..486538d 100644
          // 4a. Complete flat `/usr` native layout takes precedence over a stray partial (headers-only)
          //     multiarch `usr/include/<arch>-linux-musl` directory so pure-Blood links stay working.
 diff --git a/compiler/drive_core/toolchain/win_lld.blood b/compiler/drive_core/toolchain/win_lld.blood
-index 53cd978..ba28820 100644
+index 7b17cf6..6b43041 100644
 --- a/compiler/drive_core/toolchain/win_lld.blood
 +++ b/compiler/drive_core/toolchain/win_lld.blood
 @@ -371,7 +371,7 @@ priv fn win_target_cpu_arch(target: Target) -> Option<std.os.CpuArch> {
@@ -595,10 +595,10 @@ index 53cd978..ba28820 100644
  }
  
 diff --git a/compiler/drive_core/why_summary.blood b/compiler/drive_core/why_summary.blood
-index df0bc97..74da977 100644
+index 410482e..2b328f1 100644
 --- a/compiler/drive_core/why_summary.blood
 +++ b/compiler/drive_core/why_summary.blood
-@@ -1108,7 +1108,7 @@ priv fn windows_sdk_hint_for(target: Option<Target>, host_arch: Option<compiler.
+@@ -1187,7 +1187,7 @@ priv fn windows_sdk_hint_for(target: Option<Target>, host_arch: Option<compiler.
          }
          .None => match host_arch {
              .Some(.Aarch64) => .Some(.Arm64)
@@ -666,10 +666,10 @@ index cacf977..19ca5c1 100644
              for feat: str in spec.features {
                  out.push("-Xclang")
 diff --git a/compiler/emit/cc/probe.blood b/compiler/emit/cc/probe.blood
-index 27f830f..9b7cd9a 100644
+index f86c95f..4603c34 100644
 --- a/compiler/emit/cc/probe.blood
 +++ b/compiler/emit/cc/probe.blood
-@@ -312,6 +312,7 @@ priv fn cc_cross_arch_cpu_override_ok(target: str, ov: str) -> bool {
+@@ -316,6 +316,7 @@ priv fn cc_cross_arch_cpu_override_ok(target: str, ov: str) -> bool {
          compiler.TargetArch.Aarch64 => cc_arm64_cpu_override_ok(ov),
          compiler.TargetArch.X86_64 => cc_x86_64_cpu_override_ok(ov),
          compiler.TargetArch.Wasm32 => emit_cc_cpu_flag_for(target, ov) is .Some(flag) && emit_wasm_feature_attr(flag) is .Some(_),
@@ -677,7 +677,7 @@ index 27f830f..9b7cd9a 100644
      }
  }
  
-@@ -410,7 +411,7 @@ priv fn cc_probe_native_cpu(cc_path: str, host: blood.drive_core.Target) -> Opti
+@@ -414,7 +415,7 @@ priv fn cc_probe_native_cpu(cc_path: str, host: blood.drive_core.Target) -> Opti
      let flag: str = match host.arch() {
          compiler.TargetArch.Aarch64 => "-mcpu=native",
          compiler.TargetArch.X86_64 => "-march=native",
@@ -687,10 +687,10 @@ index 27f830f..9b7cd9a 100644
      let out: Option<std.sys.Output> = provide { std.sys.SystemProcess } {
          try {
 diff --git a/compiler/emit/cc/stage.blood b/compiler/emit/cc/stage.blood
-index cb5c022..9e1fa0d 100644
+index 0684fb1..21874ac 100644
 --- a/compiler/emit/cc/stage.blood
 +++ b/compiler/emit/cc/stage.blood
-@@ -404,6 +404,10 @@ priv fn emit_llvm_options_at(cc: CcIdentity, forced: Option<i32>) -> ObjOptions
+@@ -416,6 +416,10 @@ priv fn emit_llvm_options_at(cc: CcIdentity, forced: Option<i32>) -> ObjOptions
      if is_arm64 {
          emit_push_feature(mut driver_features, compiler.arm_driver_feature_attrs(flags_view))
      }
@@ -702,7 +702,7 @@ index cb5c022..9e1fa0d 100644
      emit_push_feature(mut features, xclang_features)
      if forced is Option.Some { value: f } { level = f }
 diff --git a/compiler/emit/cc_tests.blood b/compiler/emit/cc_tests.blood
-index 877dc42..433ae38 100644
+index f54013b..6566b89 100644
 --- a/compiler/emit/cc_tests.blood
 +++ b/compiler/emit/cc_tests.blood
 @@ -304,8 +304,8 @@ test "cc_lto_mode_for gates thin and full LTO on the opt-in, a Clang driver and
@@ -758,7 +758,7 @@ index 877dc42..433ae38 100644
  }
  
  test "cc_target_flags_for_kind keys every iOS object by its SDK sysroot" {
-@@ -2347,7 +2362,7 @@ test "Windows COFF flag keys compiler identity, keeps backing eligible, and zero
+@@ -2436,7 +2451,7 @@ test "Windows COFF flag keys compiler identity, keeps backing eligible, and zero
              match blood.drive_core.physical_host_target().arch() {
                  .X86_64 => ("x86_64-pc-windows-msvc", 0x64, 0x86)
                  .Aarch64 => ("aarch64-pc-windows-msvc", 0x64, 0xaa)
@@ -767,7 +767,7 @@ index 877dc42..433ae38 100644
              }
          let cc_path = blood.drive_core.cc_program()
          if !blood.drive_core.link_cc_is_clang(cc_path) { return }
-@@ -3137,7 +3152,7 @@ test "native target features isolate digests, flow to IR/LTO/native C, preserve
+@@ -3226,7 +3241,7 @@ test "native target features isolate digests, flow to IR/LTO/native C, preserve
          let arm_gen_empty = cc_identity_flags_resolved(rel, arm_lx, ResolvedCpu.Native { spec: NativeCpuSpec { cpu: "generic", features: [] } }, thin)
          assert cc_flags_eq(arm_gen_empty, cc_identity_flags(rel, arm_lx, "generic", thin))
  
@@ -777,7 +777,7 @@ index 877dc42..433ae38 100644
          for ut: str in unsupported_targets {
              let ut_flags = cc_identity_flags_resolved(rel, ut, ResolvedCpu.Native { spec: NativeCpuSpec { cpu: "generic", features: ["+avx2", "-avx512f"] } }, thin)
 diff --git a/compiler/emit/libllvm/load.blood b/compiler/emit/libllvm/load.blood
-index 50f1ef0..db66079 100644
+index c138c7f..16937ef 100644
 --- a/compiler/emit/libllvm/load.blood
 +++ b/compiler/emit/libllvm/load.blood
 @@ -37,6 +37,7 @@ priv fn libllvm_arch_name(a: compiler.TargetArch) -> str {
@@ -876,10 +876,10 @@ index 8872abb..804a79d 100644
  
  test "unit_rt_ir emits async-signal-safe crash unwinder for Linux and macOS and omits ctors in library mode" {
 diff --git a/compiler/llvm/crypto/sha256.blood b/compiler/llvm/crypto/sha256.blood
-index 0117723..72eda1c 100644
+index 650bcb9..5656885 100644
 --- a/compiler/llvm/crypto/sha256.blood
 +++ b/compiler/llvm/crypto/sha256.blood
-@@ -167,6 +167,7 @@ priv fn sha256_plan(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) ->
+@@ -168,6 +168,7 @@ priv fn sha256_plan(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) ->
              else if isa is .NeonCrypto { ("@__blood_sha256_arm", .Arm) }
              else { ("@__blood_sha256_dispatch", .ArmWinDispatch) }
          }
@@ -887,7 +887,7 @@ index 0117723..72eda1c 100644
          LlvmTarget.Wasm32Unknown | LlvmTarget.Wasm32Wasi => {
              if isa is .WasmSimd128 && crypto.wasm_simd128 { ("@__blood_sha256_wasm_v128", .WasmV128) } else { ("@__blood_sha256_scalar", .Scalar) }
          }
-@@ -306,7 +307,7 @@ pub fn clmul_u64_mode(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -
+@@ -309,7 +310,7 @@ pub fn clmul_u64_mode(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -
              SimdIsa.Generic => ClmulMode.Software
              _ => if target is LlvmTarget.Aarch64Linux | LlvmTarget.Aarch64Android { ClmulMode.ArmPmullLinuxProbe } else { ClmulMode.ArmPmullWinProbe }
          }
@@ -968,7 +968,7 @@ index 17f6f97..74aacd5 100644
  
          for p in TARGET_PROFILES {
 diff --git a/compiler/llvm/ffi/caggregate.blood b/compiler/llvm/ffi/caggregate.blood
-index 9dc18b4..0762ca7 100644
+index 777643a..b51a13c 100644
 --- a/compiler/llvm/ffi/caggregate.blood
 +++ b/compiler/llvm/ffi/caggregate.blood
 @@ -59,6 +59,7 @@ pub fn c_aggregate_abi_with(m: BirModule, mut memo: EmitMemo, abi: CAbi, def: u3
@@ -980,7 +980,7 @@ index 9dc18b4..0762ca7 100644
  }
  
 diff --git a/compiler/llvm/ir.blood b/compiler/llvm/ir.blood
-index b27f012..420654f 100644
+index 346669c..4d8bcfe 100644
 --- a/compiler/llvm/ir.blood
 +++ b/compiler/llvm/ir.blood
 @@ -906,6 +906,7 @@ pub fn shard_layout(target: LlvmTarget) -> str {
@@ -992,10 +992,10 @@ index b27f012..420654f 100644
          LlvmTarget.Aarch64Windows => "e-m:w-p270:32:32-p271:32:32-p272:64:64-p:64:64-i32:32-i64:64-i128:128-n32:64-S128-Fn32",
          LlvmTarget.Wasm32Unknown | LlvmTarget.Wasm32Wasi => "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20",
 diff --git a/compiler/llvm/ir/unit_consts.blood b/compiler/llvm/ir/unit_consts.blood
-index 10f7fdc..bb4597e 100644
+index 00c6f1d..fc76296 100644
 --- a/compiler/llvm/ir/unit_consts.blood
 +++ b/compiler/llvm/ir/unit_consts.blood
-@@ -93,7 +93,7 @@ priv fn const_rows_in_linkage(input: ConstUnitInput, m: BirModule, mut memo: Emi
+@@ -92,7 +92,7 @@ priv fn const_rows_in_linkage(
  /// `zeroinitializer` to avoid expanding zero tables in mirrored shards.
  priv fn render_typed_int_array_const(bytes: Vec<u8>, ty: u32, types: Vec<BirTypeNode>, target: LlvmTarget) -> Option<(str, str)> {
      match target_profile(target).arch {
@@ -1005,7 +1005,7 @@ index 10f7fdc..bb4597e 100644
      let nbytes = bytes.len()
      if nbytes == 0u64 || nbytes > CONST_MIRROR_MAX_BYTES || ty.to_u64() >= types.len() { return .None }
 diff --git a/compiler/llvm/llvm_abi_tests.blood b/compiler/llvm/llvm_abi_tests.blood
-index d332d88..d6f493a 100644
+index fd04a80..5924c95 100644
 --- a/compiler/llvm/llvm_abi_tests.blood
 +++ b/compiler/llvm/llvm_abi_tests.blood
 @@ -587,8 +587,14 @@ test "scalar_row and llvm_scalar_row stay in sync for scalar tags, widths, llvm
@@ -1057,7 +1057,7 @@ index 46717e5..8d9532d 100644
                  let t = llvm_ty(m, mut e.memo, ty)
                  emit_ir3(mut e.out, fe, "  ~0 = select i1 true, ~1 ~2, ~1 ~2\n", 0, d, t, s)
 diff --git a/compiler/llvm/llvm_caggregate_tests.blood b/compiler/llvm/llvm_caggregate_tests.blood
-index fc235b8..6d40a9d 100644
+index eba0e7e..7139a80 100644
 --- a/compiler/llvm/llvm_caggregate_tests.blood
 +++ b/compiler/llvm/llvm_caggregate_tests.blood
 @@ -83,6 +83,14 @@ priv fn ca_class(m: BirModule, abi: CAbi, def: u32, ptr: PtrWidth) -> str {
@@ -1076,7 +1076,7 @@ index fc235b8..6d40a9d 100644
      let m = ca_module()
      let shapes = ca_shapes(mut m)
 diff --git a/compiler/llvm/llvm_crash_unwind.blood b/compiler/llvm/llvm_crash_unwind.blood
-index 7a366af..6ccde1d 100644
+index 76f6e83..6c7fdfb 100644
 --- a/compiler/llvm/llvm_crash_unwind.blood
 +++ b/compiler/llvm/llvm_crash_unwind.blood
 @@ -1,4 +1,4 @@
@@ -1130,7 +1130,7 @@ index 7a366af..6ccde1d 100644
      out.push("define ${link}void @__blood_unwind_write(i32 %signo, i64 %addr, i64 %pc, i64 %fp, i64 %sp, i64 %leaf) cold noinline #0 {\nentry:\n  ret void\n}\n\n")
      out.push("define ${link}void @__blood_crash_handler(i32 %signo, ptr %info, ptr %uc) cold noinline #0 {\nentry:\n  ret void\n}\n\n")
      out.push("define ${link}void @__blood_rt_thread_init() cold noinline #0 {\nentry:\n  ret void\n}\n\n")
-@@ -1277,14 +1279,14 @@ priv fn push_windows_crash_runtime(mut out: str, link: str, target: LlvmTarget,
+@@ -1275,14 +1277,14 @@ priv fn push_windows_crash_runtime(mut out: str, link: str, target: LlvmTarget,
  }
  
  /// Emit the crash unwinder runtime into `rt.ll`: Windows SEH/`dbghelp.dll`/RVA unwinder,
@@ -1202,7 +1202,7 @@ index ee98c93..839d2d4 100644
          let rows: Vec<EmitRow> = []
          push_c_decls(mut rows, ["getauxval", "syscall"], t)
 diff --git a/compiler/llvm/llvm_rt_glue.blood b/compiler/llvm/llvm_rt_glue.blood
-index 8a90c6b..5ec903d 100644
+index 7f75338..8959520 100644
 --- a/compiler/llvm/llvm_rt_glue.blood
 +++ b/compiler/llvm/llvm_rt_glue.blood
 @@ -531,7 +531,7 @@ pub fn push_runtime_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule,
@@ -1288,7 +1288,7 @@ index 1ac2c24..ef2393d 100644
          want_mc.push("ptr nocapture readonly, $sz) nounwind readonly${nonlazy_attr}\n")
          assert has_emit_row_text(got, "@memcmp", want_mc)
 diff --git a/compiler/llvm/llvm_unit_entry.blood b/compiler/llvm/llvm_unit_entry.blood
-index d9a6063..ec7f80f 100644
+index 1e359de..66b2a69 100644
 --- a/compiler/llvm/llvm_unit_entry.blood
 +++ b/compiler/llvm/llvm_unit_entry.blood
 @@ -41,7 +41,7 @@ priv const LINUX_O_EXCL: i32 = 128
@@ -1323,10 +1323,10 @@ index 841d952..229ff0a 100644
  }
  
 diff --git a/compiler/llvm/runtime/export_frame.blood b/compiler/llvm/runtime/export_frame.blood
-index a65fa0a..de5940c 100644
+index aa3ef8c..8398e04 100644
 --- a/compiler/llvm/runtime/export_frame.blood
 +++ b/compiler/llvm/runtime/export_frame.blood
-@@ -577,7 +577,7 @@ priv const DECL_FUTEX_OS_SYNC_WAKE_ALL_LINE: str =
+@@ -581,7 +581,7 @@ priv const DECL_FUTEX_OS_SYNC_WAKE_ALL_LINE: str =
  priv const DECL_FUTEX_WAKE_BY_ADDRESS_ALL_LINE: str = base_c_decl_line("WakeByAddressAll", PtrWidth.B64)
  
  /// `@__blood_futex_wake_all`'s Linux/Android `SYS_futex` declaration and helper. `nr` is the
@@ -1335,7 +1335,7 @@ index a65fa0a..de5940c 100644
  priv fn push_futex_syscall_wake_all(mut out: str, target: LlvmTarget, nr: str) {
      let decl = if target_uses_nonlazybind(target) {
          DECL_FUTEX_SYSCALL_LINE_NONLAZY
-@@ -622,7 +622,7 @@ priv fn write_mutex_unwind(mut out: str, link: str, target: LlvmTarget) {
+@@ -626,7 +626,7 @@ priv fn write_mutex_unwind(mut out: str, link: str, target: LlvmTarget) {
          LlvmTarget.Wasm32Unknown | LlvmTarget.Wasm32Wasi => {
              out.push("define internal void @__blood_futex_wake_all(i64 %a) cold noinline #0 {\nentry:\n  ret void\n}\n\n")
          }
@@ -1486,18 +1486,18 @@ index 5e50c2c..6752a90 100644
  
  @budget(max_heap_allocs: 0)
 diff --git a/docs/guide/ffi.md b/docs/guide/ffi.md
-index 2b33f08..3ce71fe 100644
+index b803358..5ba42b3 100644
 --- a/docs/guide/ffi.md
 +++ b/docs/guide/ffi.md
 @@ -47,7 +47,7 @@ pub struct Quad {
  ## Builds (`blood build`)
  
- - `PKG --emit cdylib --emit-header out.h -o libfoo.so`: shared lib, hidden runtime.
--- `PKG --emit staticlib --target ios-arm64 -o libfoo.a`: Apple arm64 per slice, Linux x86-64/arm64 (glibc/musl; not Android).
-+- `PKG --emit staticlib --target ios-arm64`: Apple arm64 slices; Linux x64/arm64 or experimental RV64GC LP64D (GNU/musl).
- - `app.tick --dev --emit dylib --state-type app.State -o tick.dylib`: hot-reload for `--export-rt` host.
+ - `PKG --emit cdylib --emit-header out.h -o lib.so`: shared lib, hidden rt.
+-- `PKG --emit staticlib --target ios-arm64 -o lib.a`: Apple arm64/slice, Linux x86-64/arm64 (glibc/musl, no Android).
++- `PKG --emit staticlib --target ios-arm64 -o lib.a`: Apple arm64/slice, Linux x86-64/arm64 or experimental RV64GC LP64D (glibc/musl, no Android).
+ - `app.tick --dev --emit dylib --state-type app.State -o t.dylib`: hot-reload (`--export-rt` host).
  - Apple: `ios`/`tvos`/`visionos`/`watchos` + `-arm64`/`-sim-arm64`, `maccatalyst-arm64`. SDKs: `BLOOD_IOS_SDK`, `BLOOD_XROS_SIMULATOR_SDK`, etc.
- - `--emit-header` roots `@export`s; declares `blood_thread_enter`/`leave`, `blood_last_trap_code`/`msg`, `blood_cdylib_last_trap`. `--rt-prefix NAME` renames; non-`blood` hides `staticlib` internals (unique to link 2+).
+ - `--emit-header` roots `@export`s; declares `blood_thread_enter`/`leave`, `blood_last_trap_code`/`msg`, `blood_cdylib_last_trap`. `--rt-prefix NAME` renames; non-`blood` hides `staticlib` internals (unique for 2+).
 diff --git a/docs/targets.md b/docs/targets.md
 index 99ae974..375b5a2 100644
 --- a/docs/targets.md
@@ -1520,7 +1520,7 @@ index 99ae974..375b5a2 100644
  - Linux musl isolates `c_sources` via `-nostdlibinc -isystem` (`musl-dev`, native musl, or `BLOOD_MUSL_SYSROOT`); `--emit ir` is host-free.
  - Apple app targets (iOS, Mac Catalyst, tvOS, visionOS, watchOS) emit only `staticlib` and `ir`.
 diff --git a/pkg/binfmt/elf64.blood b/pkg/binfmt/elf64.blood
-index 6e91615..71a34e0 100644
+index 1134b4e..2516b59 100644
 --- a/pkg/binfmt/elf64.blood
 +++ b/pkg/binfmt/elf64.blood
 @@ -25,6 +25,8 @@ pub const ET_DYN: u16 = 3
