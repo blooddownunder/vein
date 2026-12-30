@@ -5,7 +5,7 @@ Vein is released under the MIT License (see `LICENSE`) with the NanoKVM exceptio
 ## NanoKVM target
 
 - The patch `servers/nanokvm/patches/nanokvm-2.5.4.patch` modifies [Sipeed NanoKVM 2.5.4](https://github.com/sipeed/NanoKVM/tree/d8553cf40b476c7d1b3398dbd2a9ccc21cc07cec). The patch and resulting modified application are under the GNU General Public License version 3. See [the licence](servers/nanokvm/LICENSE-NanoKVM). Changes by Upcastr, 27 December 2026: HEVC capture, Vein streaming, account pairing, embedded website, USB audio and input handling.
-- The compiler patch modifies [Blood 0.0.24](https://github.com/anomalyco/blood/tree/41b020de0f8213cccfbd1d538d937ca0eb4b9c1a), MIT, Copyright (c) 2026 Anomaly. It adds a RISC-V static library target. The embedded Vein library is MIT.
+- The compiler patch modifies [Blood 0.0.26](https://github.com/anomalyco/blood/tree/5e39bf1df33b6f948a10ad29dc8060682bf0233d), MIT, Copyright (c) 2026 Anomaly. It adds a RISC-V static library target. The embedded Vein library is MIT.
 - The NanoKVM build uses [go-qrcode](https://github.com/skip2/go-qrcode) for QR codes. The package contains its licence, the Vein and Blood licences and the NanoKVM GPL. The hardware SDK libraries are supplied by the board.
 
 ## In the source and in what we ship

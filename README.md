@@ -39,7 +39,7 @@ For VM and desktop servers, show the pairing code on that computer and read it w
 
 For [NanoKVM](servers/nanokvm), use `./build.sh nanokvm` on x86-64 Linux with Docker and the tools listed in its guide. It builds its own RISC-V compiler and runs the package tests.
 
-For the desktop and VM targets you need [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24) and a C compiler. On Linux also the development files of OpenSSL and, for the command-line client, SDL 2.
+For the desktop and VM targets you need [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26) and a C compiler. On Linux also the development files of OpenSSL and, for the command-line client, SDL 2.
 
 ```sh
 ./build.sh codec      # first
@@ -100,11 +100,13 @@ Ryzen 9 9950X with other VMs running, 4 encoder threads, two runs each. A real n
 - Without video, when a full link holds motion below 60 frames/s, tiles that keep changing go lossy if that is faster. They return to exact pixels when motion stops.
 - No 3D acceleration, passed-through GPU, microphone, USB redirection, second screen or live resize yet.
 - One client at a time. A new client with the key takes over.
-- Blood is pre-alpha. The build is tied to 0.0.24.
+- Blood is pre-alpha. The build is tied to 0.0.26.
 
 ## Tests
 
 `(cd libs/codec && blood test)` runs the codec tests. `tests/bench_vein.sh rect 1920x1080` and `tests/bench_spice.sh rect 1920x1080` run the comparison after `tests/mkinitrd.sh`. `LINK="2 200 1000"` before the first adds 2% loss, 200 us delay and a 1 Gb/s limit.
+
+On Linux, `tests/bench/blooddesk.sh > comparison.csv` compares Vein's lossless tiles with [BloodDesk 3.4.1](https://github.com/Dafenxz0/blooddesk/tree/v3.4.1) in Zstd, raw and DEFLATE modes. It downloads and checks the pinned sources, builds both codecs with Blood `--opt 3`, and checks every decoded frame. Set `CPU` to pin the test to one logical CPU. The CSV gives encode and decode times and payload bytes for identical 1080p and 1440p frames, excluding painting, capture, network transport and display.
 
 The wire format is in [docs/PROTOCOL.md](docs/PROTOCOL.md).
 

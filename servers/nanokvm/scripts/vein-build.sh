@@ -17,7 +17,7 @@ test -f "$BLOOD_SRC/compiler/codegen/target_profile.blood"
 mkdir -p "$out"/{lib,toolchain}
 
 # The release bootstraps the patched compiler. Only the latter builds RV64.
-version=0.0.24
+version=0.0.26
 seed_name=blood-$version-linux-x86_64.tar.gz
 archive=${BLOOD_SEED_ARCHIVE:-$VEIN_SRC/build/nanokvm/$seed_name}
 if [[ ! -f $archive && -z ${BLOOD_SEED_ARCHIVE:-} ]]; then
@@ -25,7 +25,7 @@ if [[ ! -f $archive && -z ${BLOOD_SEED_ARCHIVE:-} ]]; then
         -o "$archive.part"
     mv "$archive.part" "$archive"
 fi
-printf '%s  %s\n' e17a873659d8efbc8b772a50fdfda5d4caa34918f03d69b7bbc519028aceda94 "$archive" | sha256sum -c -
+printf '%s  %s\n' 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6 "$archive" | sha256sum -c -
 seed=$(mktemp -d "$out/seed.XXXXXXXX")
 trap 'rm -rf "$seed"' EXIT
 tar -xzf "$archive" -C "$seed"

@@ -1,0 +1,100 @@
+// Built by blooddesk.sh alongside the two codecs and their own test scenes.
+namespace blooddesk.bench
+
+extern service Painter {
+    fn paint(@ptr mut dst: [u8], w: u32, h: u32, scene: u32, frame: u32) = "bench_paint"
+}
+
+priv fn measure(w: u32, h: u32, scene: str, codec: str, run: u32)
+    needs { Painter, std.sys.Stdio }
+    fails { blooddesk.codec.CodecError, std.sys.IoError } {
+    let size = w.to_u64() * h.to_u64() * 4
+    let src = Vec.filled<u8>(size, 0)
+    let dst = Vec.filled<u8>(size, 0)
+    let band = vein.Band {
+        width: w, height: h, stride: w * 4, tile0: 0,
+        dmg_x0: 0, dmg_y0: 0, dmg_x1: (w + 15) / 16, dmg_y1: (h + 15) / 16,
+        payload_max: 1392, flags: 0
+    }
+    let tiles = (band.dmg_x1 * band.dmg_y1).to_u64()
+    let prev = Vec.filled<u8>(size, 0)
+    let state = Vec.filled<u8>(tiles, vein.ST_FORCE)
+    let sent = Vec.filled<u32>(tiles, 0)
+    let packets = Vec.filled<u8>(tiles * vein.MAX_RECORD, 0)
+    let ends = Vec.filled<u32>(tiles + 1, 0)
+    let seen = Vec.filled<u64>(tiles, 0)
+    let number: u64 = 1
+    let mode: blooddesk.codec.CodecMode = match codec {
+        "zstd" => .Zstd
+        "deflate" => .DeflateRaw
+        _ => .Raw
+    }
+    let enc = blooddesk.codec.TileEncoder.new(w, h, mode)?
+    let dec = blooddesk.codec.TileDecoder.new(w, h)?
+    let wire = std.bytes.Bytes.with_capacity(size + 65536)
+
+    // One keyframe and four warm-up deltas, then 32 measured deltas.
+    for f in 0..37u32 {
+        if scene == "edit" || scene == "idle" || scene == "scroll" {
+            if f == 0 || scene == "edit" {
+                blooddesk.platform.render_synthetic_desktop(w, h, f, mut src)
+            }
+            if scene == "scroll" { paint_heavy_scroll_viewport(w, h, f, mut src) }
+        } else {
+            let id: u32 = match scene { "rect" => 0, "text" => 1, _ => 2 }
+            Painter.paint(mut src, w, h, id, f)
+        }
+        let (t0, t1, t2, bytes) = if codec == "vein" {
+            let a = std.perf.now_ns()
+            let n = vein.encode_band(band, src, mut prev, mut state, mut sent, mut packets, mut ends)
+            let b = std.perf.now_ns()
+            let dirty = vein.Dirty { x0: 0, y0: 0, x1: 0, y1: 0 }
+            let start: u64 = 0
+            for k in 0..n.to_u64() {
+                let end = ends[k].to_u64()
+                let got = vein.decode_packet(packets[start..end], number, w, h, w * 4, mut dst, mut seen, mut dirty)
+                if got == 0xffff_ffff { fail blooddesk.codec.CodecError.CorruptTile }
+                number += 1
+                start = end
+            }
+            (a, b, std.perf.now_ns(), start)
+        } else {
+            wire.clear()
+            let a = std.perf.now_ns()
+            let stats = enc.encode_frame(src.view_of(), f == 0, mut wire)?
+            let b = std.perf.now_ns()
+            let _ = dec.decode_frame(wire.view_of(), mut dst)?
+            (a, b, std.perf.now_ns(), stats.wire_bytes)
+        }
+        if !src.view_of().eq(dst.view_of()) {
+            std.sys.Stdio.eprintln("$codec $scene frame $f: pixel mismatch")
+            fail blooddesk.codec.CodecError.CorruptTile
+        }
+        if f > 4 {
+            let line = "$w,$h,$scene,$codec,$run,$f,${t1 - t0},${t2 - t1},$bytes\n"
+            std.sys.Stdio.write_out(std.bytes.of_str(line))?
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Painter } {
+        let codecs = ["vein", "zstd", "raw", "deflate"]
+        for (w, h) in [(1920u32, 1080u32), (2560u32, 1440u32)] {
+            for scene in ["idle", "edit", "rect", "scroll", "text", "photo"] {
+                // Rotate order so each codec runs first once per scene.
+                for run in 0..4u32 {
+                    for i in 0..4u64 {
+                        let codec = codecs[(i + run.to_u64()) % 4]
+                        let ok: Option<bool> = try { measure(w, h, scene, codec, run)?; true }
+                        if ok is .None {
+                            std.sys.Stdio.eprintln("$codec $scene run $run failed")
+                            return 1
+                        }
+                    }
+                }
+            }
+        }
+        0
+    }
+}

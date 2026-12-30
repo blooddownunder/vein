@@ -2,7 +2,7 @@
 
 One Xcode project, made by XcodeGen from `project.yml`, holds the iPhone client, the Mac client and Vein Server.
 
-On a Mac with Xcode, [XcodeGen](https://github.com/yonaskolb/XcodeGen) and [Blood](https://github.com/anomalyco/blood/releases/tag/v0.0.24) 0.0.24:
+On a Mac with Xcode, [XcodeGen](https://github.com/yonaskolb/XcodeGen) and [Blood](https://github.com/anomalyco/blood/releases/tag/v0.0.26) 0.0.26:
 
 ```sh
 ./build.sh codec && ./build.sh ios           # once, in the main folder
