@@ -6,7 +6,9 @@ cd "$(dirname "$0")/.."
 v=$(cat VERSION) out=vein-$(cat VERSION)-x64.msi d=build/win
 mkdir -p "$d"
 [ "${1:-}" = --have ] || for f in vein-server.exe Vein.exe vein_core.dll; do python3 tools/windows/get.py "C:\\dev\\vein\\out\\$f" "$d/$f"; done
-for f in LICENSE THIRD-PARTY-NOTICES; do sed 's/$/\r/' "$(ls $f $f.md 2>/dev/null | head -1)" > "$d/$f.txt"; done
+sed 's/$/\r/' LICENSE > "$d/LICENSE.txt"
+# Vein.exe embeds two OpenMono fonts. Ship their licence with the notices.
+sed 's/$/\r/' THIRD-PARTY-NOTICES.md assets/fonts/OpenMono-OFL.txt > "$d/THIRD-PARTY-NOTICES.txt"
 cp servers/windows/app/vein.wxs servers/windows/app/vein.ico tools/windows/sortmsi.py "$d/"
 docker image inspect vein-msi >/dev/null 2>&1 || printf 'FROM debian:trixie-slim\nRUN apt-get update && apt-get install -y --no-install-recommends wixl msitools python3-olefile\n' | docker build -t vein-msi -
 # wixl cannot place the steps and the removal of the old version, nor run a program that is not installed yet.
