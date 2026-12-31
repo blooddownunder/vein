@@ -38,6 +38,13 @@ swiftc libs/apple/Invitation.swift servers/macos/app/Net.swift tests/Invite.swif
 apple/build.sh project
 xb=(xcodebuild -project apple/Vein.xcodeproj -derivedDataPath "$tmp/derived")
 release=(-configuration Release CODE_SIGNING_ALLOWED=NO)
+# Catch SDK and target errors before spending time on a cold simulator.
+for scheme in VeinMac VeinServer; do
+    "${xb[@]}" -scheme "$scheme" -destination 'platform=macOS,arch=arm64' "${release[@]}" build
+done
+if [[ $mode == check ]]; then
+    "${xb[@]}" -scheme Vein -destination 'generic/platform=iOS' "${release[@]}" build
+fi
 if [[ $mode != mac && ${VEIN_TEST_SIMULATOR:-0} == 1 ]]; then
     (
         root=$PWD
@@ -59,9 +66,6 @@ if [[ $mode != mac && ${VEIN_TEST_SIMULATOR:-0} == 1 ]]; then
 elif [[ $mode != mac ]]; then
     "${xb[@]}" -scheme Vein -destination 'generic/platform=iOS Simulator' -configuration Debug build
 fi
-if [[ $mode == check ]]; then
-    "${xb[@]}" -scheme Vein -destination 'generic/platform=iOS' "${release[@]}" build
-fi
 inspect() {
     python3 apple/check_bundle.py "$1" "$2" "$version" "$VEIN_BUILD_NUMBER"
     local program="${1%/*}/MacOS/Vein"
@@ -80,7 +84,6 @@ fi
 folder=$tmp/package
 mkdir "$folder"
 for scheme in VeinMac VeinServer; do
-    "${xb[@]}" -scheme "$scheme" -destination 'platform=macOS,arch=arm64' "${release[@]}" build
     name=Vein id=co.upcastr.vein.mac
     if [[ $scheme == VeinServer ]]; then name='Vein Server' id=co.upcastr.vein.server; fi
     app="$folder/$name.app"

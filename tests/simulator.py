@@ -9,11 +9,14 @@ import sys
 import tempfile
 
 
-def run_viewer(display, command, env):
+def run_viewer(display, command, env, *, timeout=300):
     def invitation(process):
         token = process.stdout.readline().strip()
         if not re.fullmatch("[0-9a-f]{64}", token):
             raise RuntimeError("Loopback display could not create an invitation")
+        if env.get("GITHUB_ACTIONS") == "true":
+            # XCTest logs the URL passed to XCUIApplication.open().
+            print(f"::add-mask::{token}", flush=True)
         return token
 
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
@@ -34,7 +37,7 @@ def run_viewer(display, command, env):
                     try:
                         phone = invitation(laptop)
                         url = f"vein://127.0.0.1:{port}?name=Simulator%20display&invite="
-                        subprocess.run(command, check=True, timeout=300, env={
+                        subprocess.run(command, check=True, timeout=timeout, env={
                             **env, "TEST_RUNNER_VEIN_VIEWER_LINK": f"{url}{viewer}&role=view",
                             "TEST_RUNNER_VEIN_CONTROL_LINK": f"{url}{phone}&role=control"})
                         laptop.communicate(timeout=12)
@@ -95,9 +98,13 @@ def simulator(display, xcodebuild):
             print("Simulator startup timed out. Restarting the test iPhone once.", file=sys.stderr)
             subprocess.run([*simctl, "shutdown", device], check=False, timeout=60)
             subprocess.run(boot, check=True, timeout=600)
-        run_viewer(display, [*build, "-parallel-testing-enabled", "NO",
-                             "-only-testing:VeinUITests/SessionTests/testManagedInvitation",
-                             "-only-testing:VeinUITests/SessionTests/testSavedViewer", "test-without-building"], os.environ)
+        # Warming XCTest and checking the invitation sheet can take several
+        # minutes. Start the real five-minute invitations only after that.
+        test = [*build, "-parallel-testing-enabled", "NO"]
+        subprocess.run([*test, "-only-testing:VeinUITests/SessionTests/testManagedInvitation",
+                        "test-without-building"], check=True, timeout=600)
+        run_viewer(display, [*test, "-only-testing:VeinUITests/SessionTests/testSavedViewer",
+                             "test-without-building"], os.environ, timeout=720)
     finally:
         subprocess.run([*simctl, "shutdown", device], check=False)
         subprocess.run([*simctl, "delete", device], check=True)

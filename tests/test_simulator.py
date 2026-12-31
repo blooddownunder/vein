@@ -53,7 +53,7 @@ class SimulatorTests(unittest.TestCase):
             retry = subprocess.TimeoutExpired(boot, 600) if stuck else None
             with self.subTest(stuck=stuck), \
                  patch.object(subprocess, "check_output", side_effect=[json.dumps(self.inventory), new]), \
-                 patch.object(subprocess, "run", side_effect=[None, first, None, retry, None, None]) as run, \
+                 patch.object(subprocess, "run", side_effect=[None, first, None, retry, None, None, None]) as run, \
                  patch.object(simulator, "run_viewer") as viewer:
                 if stuck:
                     with self.assertRaises(subprocess.TimeoutExpired):
@@ -62,7 +62,22 @@ class SimulatorTests(unittest.TestCase):
                 else:
                     simulator.simulator("display", ["xcodebuild"])
                     viewer.assert_called_once()
-                self.assertEqual([c.args[0] for c in run.call_args_list[1:]],
-                                 [boot, shutdown, boot, shutdown, ["xcrun", "simctl", "delete", new]])
+                    self.assertIn("-only-testing:VeinUITests/SessionTests/testSavedViewer", viewer.call_args.args[1])
+                steps = [c.args[0] for c in run.call_args_list[1:]]
+                if not stuck:
+                    self.assertIn("-only-testing:VeinUITests/SessionTests/testManagedInvitation", steps.pop(3))
+                self.assertEqual(steps, [boot, shutdown, boot, shutdown, ["xcrun", "simctl", "delete", new]])
                 for call in (run.call_args_list[1], run.call_args_list[3]):
                     self.assertEqual(call.kwargs, {"check": True, "timeout": 600})
+
+    def test_failed_sheet_check_never_starts_live_pairing(self):
+        new = "1F1812E2-0D3C-445C-AD80-CEAD1C82D9AA"
+        failure = subprocess.CalledProcessError(65, "xcodebuild")
+        with patch.object(subprocess, "check_output", side_effect=[json.dumps(self.inventory), new]), \
+             patch.object(subprocess, "run", side_effect=[None, None, failure, None, None]) as run, \
+             patch.object(simulator, "run_viewer") as viewer:
+            with self.assertRaises(subprocess.CalledProcessError):
+                simulator.simulator("display", ["xcodebuild"])
+            viewer.assert_not_called()
+            self.assertIn("-only-testing:VeinUITests/SessionTests/testManagedInvitation", run.call_args_list[2].args[0])
+            self.assertEqual(run.call_args.args[0], ["xcrun", "simctl", "delete", new])
