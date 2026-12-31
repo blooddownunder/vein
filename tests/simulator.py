@@ -86,7 +86,15 @@ def simulator(display, xcodebuild):
     try:
         build = [*xcodebuild, "-destination", f"platform=iOS Simulator,id={device}", "-configuration", "Debug"]
         subprocess.run([*build, "build-for-testing"], check=True)
-        subprocess.run([*simctl, "bootstatus", device, "-b"], check=True, timeout=240)
+        # First boot on a hosted Mac can spend several minutes migrating iOS
+        # data. Retry a stalled boot once, before issuing any invitations.
+        boot = [*simctl, "bootstatus", device, "-b"]
+        try:
+            subprocess.run(boot, check=True, timeout=600)
+        except subprocess.TimeoutExpired:
+            print("Simulator startup timed out. Restarting the test iPhone once.", file=sys.stderr)
+            subprocess.run([*simctl, "shutdown", device], check=False, timeout=60)
+            subprocess.run(boot, check=True, timeout=600)
         run_viewer(display, [*build, "-parallel-testing-enabled", "NO",
                              "-only-testing:VeinUITests/SessionTests/testManagedInvitation",
                              "-only-testing:VeinUITests/SessionTests/testSavedViewer", "test-without-building"], os.environ)

@@ -43,3 +43,26 @@ class SimulatorTests(unittest.TestCase):
         self.assertIn(f"platform=iOS Simulator,id={new}", build)
         self.assertEqual(shutdown, ["xcrun", "simctl", "shutdown", new])
         self.assertEqual(delete, ["xcrun", "simctl", "delete", new])
+
+    def test_stalled_boot_restarts_only_the_test_phone_before_pairing(self):
+        new = "1F1812E2-0D3C-445C-AD80-CEAD1C82D9AA"
+        boot = ["xcrun", "simctl", "bootstatus", new, "-b"]
+        shutdown = ["xcrun", "simctl", "shutdown", new]
+        for stuck in (False, True):
+            first = subprocess.TimeoutExpired(boot, 600)
+            retry = subprocess.TimeoutExpired(boot, 600) if stuck else None
+            with self.subTest(stuck=stuck), \
+                 patch.object(subprocess, "check_output", side_effect=[json.dumps(self.inventory), new]), \
+                 patch.object(subprocess, "run", side_effect=[None, first, None, retry, None, None]) as run, \
+                 patch.object(simulator, "run_viewer") as viewer:
+                if stuck:
+                    with self.assertRaises(subprocess.TimeoutExpired):
+                        simulator.simulator("display", ["xcodebuild"])
+                    viewer.assert_not_called()
+                else:
+                    simulator.simulator("display", ["xcodebuild"])
+                    viewer.assert_called_once()
+                self.assertEqual([c.args[0] for c in run.call_args_list[1:]],
+                                 [boot, shutdown, boot, shutdown, ["xcrun", "simctl", "delete", new]])
+                for call in (run.call_args_list[1], run.call_args_list[3]):
+                    self.assertEqual(call.kwargs, {"check": True, "timeout": 600})
