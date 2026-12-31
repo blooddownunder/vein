@@ -50,7 +50,7 @@ For [NanoKVM](servers/nanokvm), review the board requirements and backup steps b
 
 For [NanoKVM](servers/nanokvm), use `./build.sh nanokvm` on x86-64 Linux with Docker and the tools listed in its guide. It builds its own RISC-V compiler and runs the package tests.
 
-For the desktop and VM targets you need [Blood 0.0.27](https://github.com/anomalyco/blood/releases/tag/v0.0.27) and a C compiler. On Linux also the development files of OpenSSL and, for the command-line client, SDL 2.
+For the desktop and VM targets you need [Blood 0.0.29](https://github.com/anomalyco/blood/releases/tag/v0.0.29) and a C compiler. On Linux also the development files of OpenSSL and, for the command-line client, SDL 2.
 
 ```sh
 ./build.sh codec      # first
@@ -116,7 +116,7 @@ Ryzen 9 9950X with other VMs running, 4 encoder threads, two runs each. A real n
 - Up to 32 devices and pending invitations per display, one active controller and up to three viewers. Viewers can see the screen and hear supported audio. They cannot type, move the pointer or share the clipboard.
 - Every connection sees the same desktop. Pairing a person gives their device access to that screen, including any sensitive information on it. Use the host OS to manage logins.
 - The original shared key remains compatible until revoked. Anyone with a copy has the same access. Re-pair each device before disabling the shared key.
-- Blood is pre-alpha. The build is tied to 0.0.27.
+- Blood is pre-alpha. The build is tied to 0.0.29.
 
 ## Tests
 

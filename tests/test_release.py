@@ -162,7 +162,7 @@ class AppleSourceTest(unittest.TestCase):
             stub("bin/xcodebuild", 'echo "Xcode ${TEST_XCODE:-26}.1"')
             stub("bin/xcodegen", "exit 0")
             stub("bin/xcrun", 'if [[ $1 == --sdk ]]; then [[ ${TEST_IOS:-1} == 1 ]]; fi')
-            stub("bin/blood", 'echo "blood ${TEST_BLOOD:-0.0.27} (test)"')
+            stub("bin/blood", 'echo "blood ${TEST_BLOOD:-0.0.29} (test)"')
             stub("bin/open", 'echo "open $*" >> log')
             stub("tools/blood.sh", 'echo compiler >> log; mkdir "$1"; cp bin/blood "$1/blood"')
             stub("build.sh", 'echo "build $*" >> log')
@@ -178,7 +178,7 @@ class AppleSourceTest(unittest.TestCase):
             self.assertFalse((root / "log").exists())
             run("mac").check_returncode()
             self.assertEqual((root / "log").read_text(), "package mac\n")
-            env.update(TEST_IOS="1", TEST_BLOOD="0.0.26")
+            env.update(TEST_IOS="1", TEST_BLOOD="0.0.28")
             run("iphone").check_returncode()
             self.assertEqual((root / "log").read_text().splitlines(), [
                 "package mac", "compiler", "build ios", "apple project", "open apple/Vein.xcodeproj"])
@@ -186,6 +186,12 @@ class AppleSourceTest(unittest.TestCase):
 
 
 class ArchiveTest(unittest.TestCase):
+    def test_blood_package_versions(self):
+        for library in ("codec", "embedded"):
+            with self.subTest(library=library):
+                manifest = (art.ROOT / "libs" / library / "package.blood").read_text()
+                self.assertEqual(re.findall(r'^\s*version:\s*"([^"]+)"', manifest, re.M), [art.VERSION])
+
     @staticmethod
     def elf(machine=62, kind=3, flags=0):
         data = bytearray(120)

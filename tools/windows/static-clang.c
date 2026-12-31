@@ -1,5 +1,5 @@
-// Blood 0.0.27 supports only cdylib on Windows and links the dynamic VC
-// runtime. Select the static runtime for the shipping DLL, including the
+// Blood 0.0.29 links Windows DLLs against the dynamic VC runtime.
+// Select the static runtime for the shipping DLL, including the
 // explicit CRT libraries Blood passes to Clang. Leave other invocations alone.
 #include <process.h>
 #include <stdlib.h>

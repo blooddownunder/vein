@@ -17,7 +17,7 @@ Enable Actions and artifact attestations. Protect `main` and release tags. Check
 
 ## Before requesting a draft
 
-1. Set `VERSION`. Update `docs/RELEASE.md` and the package examples. Check `docs/STATUS.md` against actual tests. For an upgrade baseline change, pin the prior MSI URL and SHA-256 in the build workflow and the Linux archive in `tests/upgrade.sh`.
+1. Set `VERSION` and the matching `version` in `libs/codec/package.blood` and `libs/embedded/package.blood`. Update `docs/RELEASE.md` and the package examples. Check `docs/STATUS.md` against actual tests. For an upgrade baseline change, pin the prior MSI URL and SHA-256 in the build workflow and the Linux archive in `tests/upgrade.sh`.
 2. Review the clean source tree, including untracked files, and merge through the normal review process. The command requires a clean `main` at the exact GitHub commit. Sign in with `gh` using a maintainer account that can dispatch and watch Actions runs.
 3. Check space on the NanoKVM runner. The pinned Sipeed SDK expands to about 12 GB. Docker, compiler bootstrap, emulation and packaging require additional scratch space. Keep release archives, rollback data and signing identities separate from temporary builds.
 

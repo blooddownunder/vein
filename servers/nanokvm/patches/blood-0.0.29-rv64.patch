@@ -31,7 +31,7 @@ index 2304387..62847c6 100644
  }
  
 diff --git a/compiler/codegen/c_ffi.blood b/compiler/codegen/c_ffi.blood
-index d5a20a1..060c396 100644
+index f31b845..4cbe196 100644
 --- a/compiler/codegen/c_ffi.blood
 +++ b/compiler/codegen/c_ffi.blood
 @@ -14,7 +14,7 @@ priv const C_TARGET_INT_DEF_TAG: u64 = 0x1_0000_0000u64
@@ -258,10 +258,10 @@ index af00276..4aebc48 100644
              .Aarch64 if p.os is .Linux => .Some("-march=armv8.2-a+dotprod+lse"),
              .Aarch64 if p.os is .Windows => .Some("-march=armv8-a+lse+crypto"),
 diff --git a/compiler/drive/build/targets.blood b/compiler/drive/build/targets.blood
-index 6bd4d39..0e4dac1 100644
+index ed3609c..2256ef5 100644
 --- a/compiler/drive/build/targets.blood
 +++ b/compiler/drive/build/targets.blood
-@@ -315,6 +315,9 @@ pub fn qv2_link_refusal(kind: blood.drive_core.LinkKind, target: str, emit_heade
+@@ -369,6 +369,9 @@ pub fn qv2_link_refusal(kind: blood.drive_core.LinkKind, target: str, emit_heade
          return .Some(why)
      }
      let parsed_opt = (try blood.drive_core.Target.parse_or_host(target)).ok()
@@ -272,7 +272,7 @@ index 6bd4d39..0e4dac1 100644
          return .Some("Apple app targets build static archives only: pass --staticlib")
      }
 diff --git a/compiler/drive/build/targets_tests.blood b/compiler/drive/build/targets_tests.blood
-index 0a3d6e2..4c36f3b 100644
+index e614567..31167e9 100644
 --- a/compiler/drive/build/targets_tests.blood
 +++ b/compiler/drive/build/targets_tests.blood
 @@ -778,6 +778,77 @@ test "K2 --cdylib links ordered @export roots with a C header, warms through obj
@@ -354,7 +354,7 @@ index 0a3d6e2..4c36f3b 100644
      provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
          let dir = std.os.temp_dir(sse_tmp(), "b2-cdylib-dep")?
 diff --git a/compiler/drive/profile/asm.blood b/compiler/drive/profile/asm.blood
-index 3b6ad8c..471c6ad 100644
+index 77cb1ed..43bac42 100644
 --- a/compiler/drive/profile/asm.blood
 +++ b/compiler/drive/profile/asm.blood
 @@ -481,7 +481,7 @@ pub fn prof_asm_mca_cpu_for(triple: str, is_host: bool, detected_cpu: str, cpu_o
@@ -367,7 +367,7 @@ index 3b6ad8c..471c6ad 100644
  }
  
 diff --git a/compiler/drive/profile/static.blood b/compiler/drive/profile/static.blood
-index 3429b14..aaef24e 100644
+index dfe23b1..a690c54 100644
 --- a/compiler/drive/profile/static.blood
 +++ b/compiler/drive/profile/static.blood
 @@ -172,7 +172,7 @@ pub fn prof_static_target_info(target_triple: str) -> ProfStaticTargetInfo {
@@ -380,7 +380,7 @@ index 3429b14..aaef24e 100644
              let matches_host = match (ta, host_cpu) {
                  (compiler.TargetArch.Aarch64, std.os.CpuArch.Aarch64) => true
 diff --git a/compiler/drive/std_sysroot/runtime.blood b/compiler/drive/std_sysroot/runtime.blood
-index 8ee32fe..9f202e8 100644
+index ae9b323..6d725ba 100644
 --- a/compiler/drive/std_sysroot/runtime.blood
 +++ b/compiler/drive/std_sysroot/runtime.blood
 @@ -22,7 +22,7 @@ priv enum K2StdCloseReuse {
@@ -607,6 +607,29 @@ index 410482e..2b328f1 100644
              .Some(.X86_64) | .None => .Some(.X64)
          }
      }
+diff --git a/compiler/drive_core/workspace/manifest_parse_tests.blood b/compiler/drive_core/workspace/manifest_parse_tests.blood
+index bfc905b..ed4efbc 100644
+--- a/compiler/drive_core/workspace/manifest_parse_tests.blood
++++ b/compiler/drive_core/workspace/manifest_parse_tests.blood
+@@ -768,7 +768,8 @@ test "Ffi.links decodes all selectors, matches targets, and enforces strict flag
+     }
+     all_targets.push(LINUX_X64_MUSL)
+     all_targets.push(LINUX_ARM64_MUSL)
+-    assert all_targets.len() == 20
++    all_targets.push(LINUX_RISCV64_MUSL)
++    assert all_targets.len() == 22
+     let apple_os_kinds = Set.new<compiler.TargetOsKind>()
+     for t in all_targets {
+         let name = native_archive_target_name(t)
+@@ -792,6 +793,8 @@ test "Ffi.links decodes all selectors, matches targets, and enforces strict flag
+     assert LinkTarget.Os(.Linux).matches(LINUX_ARM64)
+     assert LinkTarget.Os(.Linux).matches(LINUX_X64_MUSL)
+     assert LinkTarget.Os(.Linux).matches(LINUX_ARM64_MUSL)
++    assert LinkTarget.Os(.Linux).matches(LINUX_RISCV64)
++    assert LinkTarget.Os(.Linux).matches(LINUX_RISCV64_MUSL)
+     assert !LinkTarget.Os(.Linux).matches(ANDROID_ARM64)
+     assert LinkTarget.Os(.Wasm).matches(WASM32_UNKNOWN)
+     assert LinkTarget.Os(.Wasm).matches(WASM32_WASI)
 diff --git a/compiler/emit/cc/flags.blood b/compiler/emit/cc/flags.blood
 index cacf977..19ca5c1 100644
 --- a/compiler/emit/cc/flags.blood
@@ -687,10 +710,10 @@ index f86c95f..4603c34 100644
      let out: Option<std.sys.Output> = provide { std.sys.SystemProcess } {
          try {
 diff --git a/compiler/emit/cc/stage.blood b/compiler/emit/cc/stage.blood
-index 0684fb1..21874ac 100644
+index 5cde58b..66bee41 100644
 --- a/compiler/emit/cc/stage.blood
 +++ b/compiler/emit/cc/stage.blood
-@@ -416,6 +416,10 @@ priv fn emit_llvm_options_at(cc: CcIdentity, forced: Option<i32>) -> ObjOptions
+@@ -451,6 +451,10 @@ priv fn emit_llvm_options_with_verify(cc: CcIdentity, forced: Option<i32>, verif
      if is_arm64 {
          emit_push_feature(mut driver_features, compiler.arm_driver_feature_attrs(flags_view))
      }
@@ -702,7 +725,7 @@ index 0684fb1..21874ac 100644
      emit_push_feature(mut features, xclang_features)
      if forced is Option.Some { value: f } { level = f }
 diff --git a/compiler/emit/cc_tests.blood b/compiler/emit/cc_tests.blood
-index f54013b..6566b89 100644
+index 863c1a4..92f1688 100644
 --- a/compiler/emit/cc_tests.blood
 +++ b/compiler/emit/cc_tests.blood
 @@ -304,8 +304,8 @@ test "cc_lto_mode_for gates thin and full LTO on the opt-in, a Clang driver and
@@ -834,7 +857,7 @@ index 090d333..c541958 100644
                  i += 1u64
              } else if np_flag_takes_next_arg(f) && i + 1u64 < cc.flags.len() {
 diff --git a/compiler/llvm/crash_trace_tests.blood b/compiler/llvm/crash_trace_tests.blood
-index 8872abb..804a79d 100644
+index 787d162..35f4739 100644
 --- a/compiler/llvm/crash_trace_tests.blood
 +++ b/compiler/llvm/crash_trace_tests.blood
 @@ -56,8 +56,8 @@ priv fn crash_layouts_eq(a: CrashTargetLayout, b: CrashTargetLayout) -> bool {
@@ -980,10 +1003,10 @@ index 777643a..b51a13c 100644
  }
  
 diff --git a/compiler/llvm/ir.blood b/compiler/llvm/ir.blood
-index 346669c..4d8bcfe 100644
+index 691232a..b213c2c 100644
 --- a/compiler/llvm/ir.blood
 +++ b/compiler/llvm/ir.blood
-@@ -906,6 +906,7 @@ pub fn shard_layout(target: LlvmTarget) -> str {
+@@ -909,6 +909,7 @@ pub fn shard_layout(target: LlvmTarget) -> str {
          LlvmTarget.X86_64Linux => "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128",
          LlvmTarget.X86_64MacOs => "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128",
          LlvmTarget.Aarch64Linux | LlvmTarget.Aarch64Android => "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128",
@@ -992,7 +1015,7 @@ index 346669c..4d8bcfe 100644
          LlvmTarget.Aarch64Windows => "e-m:w-p270:32:32-p271:32:32-p272:64:64-p:64:64-i32:32-i64:64-i128:128-n32:64-S128-Fn32",
          LlvmTarget.Wasm32Unknown | LlvmTarget.Wasm32Wasi => "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20",
 diff --git a/compiler/llvm/ir/unit_consts.blood b/compiler/llvm/ir/unit_consts.blood
-index 00c6f1d..fc76296 100644
+index 9d388bc..e6963c9 100644
 --- a/compiler/llvm/ir/unit_consts.blood
 +++ b/compiler/llvm/ir/unit_consts.blood
 @@ -92,7 +92,7 @@ priv fn const_rows_in_linkage(
@@ -1005,7 +1028,7 @@ index 00c6f1d..fc76296 100644
      let nbytes = bytes.len()
      if nbytes == 0u64 || nbytes > CONST_MIRROR_MAX_BYTES || ty.to_u64() >= types.len() { return .None }
 diff --git a/compiler/llvm/llvm_abi_tests.blood b/compiler/llvm/llvm_abi_tests.blood
-index fd04a80..5924c95 100644
+index ac17b18..ddb5019 100644
 --- a/compiler/llvm/llvm_abi_tests.blood
 +++ b/compiler/llvm/llvm_abi_tests.blood
 @@ -587,8 +587,14 @@ test "scalar_row and llvm_scalar_row stay in sync for scalar tags, widths, llvm
@@ -1026,7 +1049,7 @@ index fd04a80..5924c95 100644
      }
      assert llvm_scalar_row(BirScalar.F64).llvm == "double" && llvm_scalar_row(BirScalar.F32).llvm == "float"
 diff --git a/compiler/llvm/llvm_body.blood b/compiler/llvm/llvm_body.blood
-index 46717e5..8d9532d 100644
+index ea58d35..5b1702c 100644
 --- a/compiler/llvm/llvm_body.blood
 +++ b/compiler/llvm/llvm_body.blood
 @@ -7,7 +7,7 @@ pub struct FnCtx { f: BirFunction, target: LlvmTarget, abi: FnAbi, ownership: Fn
@@ -1047,7 +1070,7 @@ index 46717e5..8d9532d 100644
              emit_ir1(mut e.out, fe, "  ~0 = add i64 0, 0\n", 0, dst_ssa)
          }
      }
-@@ -256,7 +256,7 @@ pub fn push_scalar_op(mut e: Emit, mut fe: FnEmitter, c: FnCtx, m: BirModule, op
+@@ -291,7 +291,7 @@ pub fn push_scalar_op(mut e: Emit, mut fe: FnEmitter, c: FnCtx, m: BirModule, op
                          fe.traps.sites.push(decl_row("@llvm.aarch64.isb", "declare void @llvm.aarch64.isb(i32) nounwind"))
                          inst_push(mut e.out, fe, "  call void @llvm.aarch64.isb(i32 15)")
                      }
@@ -1076,7 +1099,7 @@ index eba0e7e..7139a80 100644
      let m = ca_module()
      let shapes = ca_shapes(mut m)
 diff --git a/compiler/llvm/llvm_crash_unwind.blood b/compiler/llvm/llvm_crash_unwind.blood
-index 76f6e83..6c7fdfb 100644
+index cdc81aa..19936c9 100644
 --- a/compiler/llvm/llvm_crash_unwind.blood
 +++ b/compiler/llvm/llvm_crash_unwind.blood
 @@ -1,4 +1,4 @@
@@ -1084,8 +1107,8 @@ index 76f6e83..6c7fdfb 100644
 +/// Crash unwinder emitted into `rt.ll` (POSIX, Windows, or stubs for WebAssembly and RV64).
  ///
  /// On POSIX, `@__blood_rt_init` (registered in `@llvm.global_ctors` for executables; skipped in
- /// library builds) first reopens any closed standard descriptor (0, 1, 2) onto `/dev/null`, then
-@@ -28,7 +28,7 @@ pub const LINUX_SA_FLAGS: i32 = -2013265916
+ /// library builds) first marks the runtime root process-owned, reopens any closed standard
+@@ -29,7 +29,7 @@ pub const LINUX_SA_FLAGS: i32 = -2013265916
  pub const DARWIN_SA_FLAGS: i32 = 69
  
  /// Exhaustive POSIX signal frame and `sigaction`/`stack_t` layout for `target`, or `.None` for
@@ -1094,7 +1117,7 @@ index 76f6e83..6c7fdfb 100644
  /// adding a backend target cannot silently fall back to zeroed offsets.
  priv fn posix_crash_target_layout(target: LlvmTarget) -> Option<CrashTargetLayout> {
      match target {
-@@ -75,6 +75,7 @@ priv fn posix_crash_target_layout(target: LlvmTarget) -> Option<CrashTargetLayou
+@@ -76,6 +76,7 @@ priv fn posix_crash_target_layout(target: LlvmTarget) -> Option<CrashTargetLayou
              ss_disable: 2,
          })
          LlvmTarget.X86_64Windows
@@ -1102,7 +1125,7 @@ index 76f6e83..6c7fdfb 100644
          | LlvmTarget.Aarch64Windows
          | LlvmTarget.Wasm32Unknown
          | LlvmTarget.Wasm32Wasi => .None
-@@ -91,7 +92,7 @@ priv fn assert_valid_posix_crash_layout(layout: CrashTargetLayout) {
+@@ -92,7 +93,7 @@ priv fn assert_valid_posix_crash_layout(layout: CrashTargetLayout) {
  }
  
  /// Single source of truth for per-OS signal frame and `sigaction`/`stack_t` layouts.
@@ -1111,7 +1134,7 @@ index 76f6e83..6c7fdfb 100644
  /// offsets with the target's instruction-size `ret_sub` for callers that need a flat record.
  pub fn crash_target_layout(target: LlvmTarget) -> CrashTargetLayout {
      match posix_crash_target_layout(target) {
-@@ -99,6 +100,7 @@ pub fn crash_target_layout(target: LlvmTarget) -> CrashTargetLayout {
+@@ -100,6 +101,7 @@ pub fn crash_target_layout(target: LlvmTarget) -> CrashTargetLayout {
          .None => {
              let ret_sub: u64 = match target_profile(target).arch {
                  TargetArch.Aarch64 => 4
@@ -1119,7 +1142,7 @@ index 76f6e83..6c7fdfb 100644
                  TargetArch.X86_64 | TargetArch.Wasm32 => 1
              }
              CrashTargetLayout {
-@@ -598,8 +600,8 @@ priv fn push_crash_handler(mut out: str, link: str, layout: CrashTargetLayout) {
+@@ -600,8 +602,8 @@ priv fn push_crash_handler(mut out: str, link: str, layout: CrashTargetLayout) {
      ])
  }
  
@@ -1130,7 +1153,7 @@ index 76f6e83..6c7fdfb 100644
      out.push("define ${link}void @__blood_unwind_write(i32 %signo, i64 %addr, i64 %pc, i64 %fp, i64 %sp, i64 %leaf) cold noinline #0 {\nentry:\n  ret void\n}\n\n")
      out.push("define ${link}void @__blood_crash_handler(i32 %signo, ptr %info, ptr %uc) cold noinline #0 {\nentry:\n  ret void\n}\n\n")
      out.push("define ${link}void @__blood_rt_thread_init() cold noinline #0 {\nentry:\n  ret void\n}\n\n")
-@@ -1275,14 +1277,14 @@ priv fn push_windows_crash_runtime(mut out: str, link: str, target: LlvmTarget,
+@@ -1278,14 +1280,14 @@ priv fn push_windows_crash_runtime(mut out: str, link: str, target: LlvmTarget,
  }
  
  /// Emit the crash unwinder runtime into `rt.ll`: Windows SEH/`dbghelp.dll`/RVA unwinder,
@@ -1175,7 +1198,7 @@ index 263570b..bda7956 100644
      let prog = unit_rt_ir(test_rt_input())?
      assert !prog.contains("@__blood_mutex_unwind") && !prog.contains("@__blood_futex_wake_all") && !prog.contains("@__blood_futex_bump_wake")
 diff --git a/compiler/llvm/llvm_preamble_tests.blood b/compiler/llvm/llvm_preamble_tests.blood
-index ee98c93..839d2d4 100644
+index 87d6e29..28a7ba2 100644
 --- a/compiler/llvm/llvm_preamble_tests.blood
 +++ b/compiler/llvm/llvm_preamble_tests.blood
 @@ -1348,10 +1348,11 @@ test "64-bit Linux C extern declarations emit nonlazybind; other targets omit it
@@ -1202,10 +1225,10 @@ index ee98c93..839d2d4 100644
          let rows: Vec<EmitRow> = []
          push_c_decls(mut rows, ["getauxval", "syscall"], t)
 diff --git a/compiler/llvm/llvm_rt_glue.blood b/compiler/llvm/llvm_rt_glue.blood
-index 7f75338..8959520 100644
+index 0e3f380..e75d786 100644
 --- a/compiler/llvm/llvm_rt_glue.blood
 +++ b/compiler/llvm/llvm_rt_glue.blood
-@@ -531,7 +531,7 @@ pub fn push_runtime_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule,
+@@ -532,7 +532,7 @@ pub fn push_runtime_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule,
                  }
              } else {
                  push_c_decls(mut fe.traps.sites, ["syscall"], c.target)
@@ -1214,7 +1237,7 @@ index 7f75338..8959520 100644
                  match park_op {
                      ParkOp.Wait => {
                          let er = expected ?? fail BodyGap { reason: "park wait missing expected" }
-@@ -676,7 +676,7 @@ priv fn volatile_width_ok(arch: TargetArch, w: AtomWidth) -> bool {
+@@ -677,7 +677,7 @@ priv fn volatile_width_ok(arch: TargetArch, w: AtomWidth) -> bool {
      match w {
          .U8 | .U16 | .U32 => true
          .U64 => match arch {
@@ -1323,7 +1346,7 @@ index 841d952..229ff0a 100644
  }
  
 diff --git a/compiler/llvm/runtime/export_frame.blood b/compiler/llvm/runtime/export_frame.blood
-index aa3ef8c..8398e04 100644
+index f643b8d..5a1d2a8 100644
 --- a/compiler/llvm/runtime/export_frame.blood
 +++ b/compiler/llvm/runtime/export_frame.blood
 @@ -581,7 +581,7 @@ priv const DECL_FUTEX_OS_SYNC_WAKE_ALL_LINE: str =
@@ -1345,10 +1368,10 @@ index aa3ef8c..8398e04 100644
      }
      let head_w = std.sync.TLS_HELD_MUTEX / 8u64
 diff --git a/compiler/llvm/runtime/libc.blood b/compiler/llvm/runtime/libc.blood
-index a46b40b..c0fbd0b 100644
+index 7eff3d7..8afbd34 100644
 --- a/compiler/llvm/runtime/libc.blood
 +++ b/compiler/llvm/runtime/libc.blood
-@@ -96,8 +96,10 @@ pub fn is_linux_only(symbol: str) -> bool {
+@@ -117,8 +117,10 @@ pub fn is_linux_only(symbol: str) -> bool {
  /// foreign code and returns from `@export`/`@c_fn` or callbacks), projected from `TARGET_PROFILES`:
  /// Darwin, x86-64 System V (`X86_64Linux`), and WebAssembly (`Wasm32Unknown`, `Wasm32Wasi`) keep
  /// `llvm_scalar_row(s).c_ext` (`signext`/`zeroext`); standard AAPCS64 (`Aarch64Linux`,
@@ -1360,7 +1383,7 @@ index a46b40b..c0fbd0b 100644
      match target_profile(t).c_narrow_int_ext {
          CNarrowIntExt.SignZeroExt => llvm_scalar_row(s).c_ext,
          CNarrowIntExt.None => "",
-@@ -114,7 +116,7 @@ priv fn c_incoming_extension_for(t: LlvmTarget, s: BirScalar) -> str {
+@@ -135,7 +137,7 @@ priv fn c_incoming_extension_for(t: LlvmTarget, s: BirScalar) -> str {
  
  /// Target-aware C ABI extension attribute for an outgoing `_Bool` (`i1`), projected from
  /// `TARGET_PROFILES`: standard AAPCS64 (`Aarch64Linux`, `Aarch64Android`, `Aarch64Windows`) emits
@@ -1412,7 +1435,7 @@ index 1289c92..58083fe 100644
      ensure_rt_decl(mut out, "@llvm.trap", DECL_TRAP)
      push_i128_divmod(mut out, "", abi)
 diff --git a/compiler/llvm/simd/movemask.blood b/compiler/llvm/simd/movemask.blood
-index 21b0d3a..5157de1 100644
+index 9a93ea8..136fdf8 100644
 --- a/compiler/llvm/simd/movemask.blood
 +++ b/compiler/llvm/simd/movemask.blood
 @@ -64,7 +64,7 @@ priv fn target_is_le_neon(t: LlvmTarget) -> bool {
@@ -1486,20 +1509,20 @@ index 5e50c2c..6752a90 100644
  
  @budget(max_heap_allocs: 0)
 diff --git a/docs/guide/ffi.md b/docs/guide/ffi.md
-index b803358..5ba42b3 100644
+index d8d221a..f5da7ce 100644
 --- a/docs/guide/ffi.md
 +++ b/docs/guide/ffi.md
 @@ -47,7 +47,7 @@ pub struct Quad {
  ## Builds (`blood build`)
  
  - `PKG --emit cdylib --emit-header out.h -o lib.so`: shared lib, hidden rt.
--- `PKG --emit staticlib --target ios-arm64 -o lib.a`: Apple arm64/slice, Linux x86-64/arm64 (glibc/musl, no Android).
-+- `PKG --emit staticlib --target ios-arm64 -o lib.a`: Apple arm64/slice, Linux x86-64/arm64 or experimental RV64GC LP64D (glibc/musl, no Android).
+-- `PKG --emit staticlib --target ios-arm64 -o lib.a`: Apple arm64/slice, Linux x86-64/arm64, Android (`android-arm64`). Bundles `lib_dirs` `.a`.
++- `PKG --emit staticlib --target ios-arm64 -o lib.a`: Apple arm64/slice, Linux x86-64/arm64 or experimental RV64GC LP64D (glibc/musl), Android (`android-arm64`). Bundles `lib_dirs` `.a`.
  - `app.tick --dev --emit dylib --state-type app.State -o t.dylib`: hot-reload (`--export-rt` host).
  - Apple: `ios`/`tvos`/`visionos`/`watchos` + `-arm64`/`-sim-arm64`, `maccatalyst-arm64`. SDKs: `BLOOD_IOS_SDK`, `BLOOD_XROS_SIMULATOR_SDK`, etc.
- - `--emit-header` roots `@export`s; declares `blood_thread_enter`/`leave`, `blood_last_trap_code`/`msg`, `blood_cdylib_last_trap`. `--rt-prefix NAME` renames; non-`blood` hides `staticlib` internals (unique for 2+).
+ - `--emit-header` roots `@export`s; declares `blood_thread_enter`/`leave`, `blood_last_trap_code`/`msg`, `blood_cdylib_last_trap`. Native `--rt-prefix NAME` (unique, non-`blood`) renames, hides `staticlib` internals.
 diff --git a/docs/targets.md b/docs/targets.md
-index 99ae974..375b5a2 100644
+index d210f59..d86375e 100644
 --- a/docs/targets.md
 +++ b/docs/targets.md
 @@ -14,6 +14,8 @@ The compiler reads every target from `TARGET_PROFILES` in
@@ -1514,13 +1537,13 @@ index 99ae974..375b5a2 100644
 @@ -39,6 +41,7 @@ The compiler reads every target from `TARGET_PROFILES` in
  ## Notes
  
- - `staticlib` works only for arm64 Apple and Linux ELF (glibc/musl) targets.
+ - `staticlib` works for arm64 Apple and Linux/Android ELF targets (glibc, musl, Bionic).
 +- RISC-V Linux cross-compiles C-callable archives. Link with an RV64GC LP64D toolchain.
  - Linux glibc cross-builds: if Clang lacks a sysroot, set `BLOOD_CC` to a wrapper named `clang` or `<triple>-clang` (no `.sh` suffix) passing `--target=<triple> --sysroot=<dir>` (optional `-B<gcc-dir>`).
  - Linux musl isolates `c_sources` via `-nostdlibinc -isystem` (`musl-dev`, native musl, or `BLOOD_MUSL_SYSROOT`); `--emit ir` is host-free.
  - Apple app targets (iOS, Mac Catalyst, tvOS, visionOS, watchOS) emit only `staticlib` and `ir`.
 diff --git a/pkg/binfmt/elf64.blood b/pkg/binfmt/elf64.blood
-index 1134b4e..2516b59 100644
+index 9891bfc..276bdf9 100644
 --- a/pkg/binfmt/elf64.blood
 +++ b/pkg/binfmt/elf64.blood
 @@ -25,6 +25,8 @@ pub const ET_DYN: u16 = 3

@@ -2,10 +2,10 @@
 # Pinned compiler for the Linux and Apple runners. Never alter a user's PATH
 # or compiler installation outside the current GitHub Actions job.
 set -euo pipefail
-v=0.0.27
+v=0.0.29
 case $(uname -sm) in
-    "Darwin arm64") platform=macos-arm64; sha=cc95dee3f8a31e936fe7514a99278d6b0498cbb72079a117b37cb08515e1ce2a ;;
-    "Linux x86_64") platform=linux-x86_64; sha=cf8ed8424b7a6bf28425c3464ba9f4d4c005bd0a3c424a14df612ece0e28878a ;;
+    "Darwin arm64") platform=macos-arm64; sha=f9d08c66232ecf20ac9b57653e9556fd1f21e956e72cae2ba7cf829e303e7e86 ;;
+    "Linux x86_64") platform=linux-x86_64; sha=9b79537d6096747979ea1d63d92a14aacd4a041ab8e1b4c6e8e74329ab421083 ;;
     *) echo "Use a Linux x64 or Apple silicon runner." >&2; exit 1 ;;
 esac
 dir=${1:?Supply a new compiler directory}

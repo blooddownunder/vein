@@ -22,7 +22,7 @@ fetch() {
 }
 export BLOOD_SRC=$work/blood
 kvm=$work/NanoKVM
-fetch anomalyco/blood 635fdfc3b31d20361847ba01d5da6d3fd8193937 "$BLOOD_SRC" blood-0.0.27-rv64
+fetch anomalyco/blood e81cbcb1b714fe58b5f7105029795fb684385674 "$BLOOD_SRC" blood-0.0.29-rv64
 fetch sipeed/NanoKVM d8553cf40b476c7d1b3398dbd2a9ccc21cc07cec "$kvm" nanokvm-2.5.4
 cmp "$here/LICENSE-NanoKVM" "$kvm/LICENSE"
 

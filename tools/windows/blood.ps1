@@ -1,8 +1,8 @@
 # Fetch a pinned compiler into a fresh directory. Useful in CI and offline VMs.
 param([Parameter(Mandatory=$true)][string]$Directory, [string]$Archive)
 $ErrorActionPreference = 'Stop'
-$version = '0.0.27'
-$sha = '38552892462cdf22eb3e1cf50a91ad9946105e298c2b87b2864ae0acc6eb0051'
+$version = '0.0.29'
+$sha = 'd171ec135ccffc0ef69a218c25bcb349578775ad614adc26799cbc832d1388bb'
 $fresh = !$Archive
 if (Test-Path $Directory) { throw "Choose a new compiler directory: $Directory" }
 if ($fresh) { $Archive = "$Directory.zip" }

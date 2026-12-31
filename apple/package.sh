@@ -1,5 +1,5 @@
 #!/bin/bash
-# Run on Apple silicon with Xcode 26+, XcodeGen and Blood 0.0.27.
+# Run on Apple silicon with Xcode 26+, XcodeGen and Blood 0.0.29.
 # mac: build just the two Mac applications and inspect an ad hoc DMG.
 # check: compile for all three SDKs, exercise pairing and inspect an ad hoc DMG.
 # release: require distribution identities, notarization and an App Store profile.
