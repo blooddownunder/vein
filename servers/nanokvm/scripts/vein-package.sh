@@ -23,7 +23,7 @@ readelf -Ws lib/libkvm.so | grep -E 'GLOBAL +DEFAULT +[0-9]+ kvmv_request_hevc_i
 install -m 755 NanoKVM-Server "$dest/"
 install -m 755 lib/libkvm{,_mmf}.so "$dest/dl_lib/"
 install -m 755 "$root/scripts/vein-install.sh" "$dest/install.sh"
-install -m 644 "$root"/{VEIN.md,LICENSE} "$dest/"
+install -m 644 "$root"/{VEIN.md,VEIN_VERSION,LICENSE} "$dest/"
 install -m 644 "$VEIN_SRC/LICENSE" "$dest/LICENSE-Vein"
 install -m 644 "$BLOOD_SRC/LICENSE" "$dest/LICENSE-Blood"
 install -m 644 "$BLOOD_SRC/UNICODE-LICENSE.txt" "$BLOOD_SRC/THIRD-PARTY-NOTICES.md" DEPENDENCY-LICENSES.txt "$dest/"

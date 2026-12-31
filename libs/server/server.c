@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "clip.h"
+#include "devices.h"
 #include "nv12.h"
 #include "plat.h"
 #include "seal.h"
@@ -29,6 +30,11 @@
 #define CHUNK_ROWS 4
 #define BATCH 64
 #define RING 65536
+#define WATCHERS 3
+#define PENDING 8
+#ifndef VEIN_RELEASE
+#define VEIN_RELEASE "dev"
+#endif
 
 #define VIDEO_KEEP 32    // pictures kept for resending
 #define VIDEO_OPEN 8     // pictures on their way before the next one waits
@@ -60,7 +66,19 @@ typedef struct {
     uint64_t heard_us;
     uint64_t rx_top, rx_seen;
     uint32_t caps;
+    Device device;
+    bool viewing;
 } Session;
+
+// The first connected viewer drives the ordinary stream until a controller
+// joins. Additional viewers share encoded tiles but have independent traffic
+// keys, replay windows, mode acknowledgements and packet repair.
+typedef struct {
+    Session session;
+    uint32_t streaming; // mode confirmed before the current pass
+    _Atomic uint64_t floor;
+    _Atomic uint32_t sent[RING];
+} Watcher;
 
 typedef struct {
     uint32_t id;
@@ -78,6 +96,8 @@ typedef struct {
 typedef struct {
     Sealer sealer;
     uint32_t epoch;
+    Sealer mirrors[WATCHERS];
+    uint32_t epochs[WATCHERS];
     uint8_t *wire;
     uint8_t *out;
     size_t out_len;
@@ -103,6 +123,8 @@ typedef struct {
 static struct {
     ServerConfig cfg;
     _Atomic bool closed;
+    _Atomic uint32_t clip_session;
+    _Atomic uint32_t media_generation; // changes when a new audience begins receiving media
     int workers;
     Sock udp;
 
@@ -130,9 +152,12 @@ static struct {
     uint32_t next_row;
 
     Session ses;
+    Watcher watch[WATCHERS];
+    unsigned watchers;
     uint32_t cursor_id;
     uint16_t hot_x, hot_y;
-    bool cursor_on;
+    bool cursor_on, positioned;
+    WireCursorPos position;
     uint8_t cursor[CURSOR_BYTES];
 
     _Atomic uint64_t number;
@@ -182,6 +207,7 @@ static struct {
 
         bool full; // canvas waits for the video thread
         bool busy, key;
+        bool transferring; // upload or packet send using shared storage without mu
         _Atomic bool touched;
         uint8_t *bits, *bits_sent;
         size_t bits_len;
@@ -208,8 +234,8 @@ static struct {
     } st;
 } S;
 
-// A handshake that waits for READY.
-static Session pending;
+// Simultaneous handshakes must not replace each other before READY.
+static Session pending[PENDING];
 
 enum { TX_ENCODER = MAX_WORKERS, TX_SOURCE, TX_RX, TX_VIDEO, TX_SOUND };
 
@@ -241,6 +267,35 @@ static WireHead head_for(const Session *s, uint8_t type, uint64_t number) {
     return (WireHead){type, VEIN_VERSION, (uint16_t)(age > 65535 ? 65535 : age), s->id, number};
 }
 
+// The caller holds mu or owns an active frame pass. Membership and outgoing
+// endpoints cannot change until all encoders have finished that pass.
+static size_t mirror_seal(Tx *t, unsigned i, uint64_t n, uint8_t type, const void *body, size_t len, uint8_t *out) {
+    Watcher *w = &S.watch[i];
+    const Session *s = &w->session;
+    if (t->epochs[i] != s->epoch) {
+        sealer_init(&t->mirrors[i], s->keys.s2c, true);
+        t->epochs[i] = s->epoch;
+    }
+    uint64_t age = n - atomic_load(&w->floor);
+    WireHead h = {type, VEIN_VERSION, (uint16_t)(age > 65535 ? 65535 : age), s->id, n};
+    if (type == MSG_TILES) atomic_store(&w->sent[n % RING], (uint32_t)now_us() | 1);
+    return seal(&t->mirrors[i], &h, body, len, out);
+}
+
+// A terminal response on a new or closing session. Number zero is reserved
+// for this one sealed response; repeat the same datagram on packet loss.
+static void dismiss(const Session *s, uint32_t reason) {
+    if (!(s->caps & CAP_ACCESS)) return;
+    Sealer seal_out = {0};
+    sealer_init(&seal_out, s->keys.s2c, true);
+    WireHead h = {MSG_ACCESS, VEIN_VERSION, 0, s->id, 0};
+    WireAccess a = {reason, VEIN_RELEASE};
+    uint8_t p[sizeof h + sizeof a + VEIN_TAG];
+    Datagram d = {p, seal(&seal_out, &h, &a, sizeof a, p)};
+    for (int j = 0; j < 3; j++) plat_send(S.udp, &s->peer, s->peer_len, &d, 1);
+    sealer_free(&seal_out);
+}
+
 static void track(uint64_t number, size_t size, VideoRef ref) {
     S.vid.ref[number % RING] = ref;
     Pkt *p = &S.ring[number % RING];
@@ -265,13 +320,31 @@ static void send_tracked(const Session *s, uint64_t base, const Datagram *v, uin
 // Sends one sealed control message.
 static void send_msg(Tx *t, const Session *s, uint8_t type, const void *body, size_t len) {
     uint8_t buf[2048];
-    tx_key(t, s);
     uint64_t number = atomic_fetch_add(&S.number, 1);
-    WireHead h = head_for(s, type, number);
-    size_t n = seal(&t->sealer, &h, body, len, buf);
-    track(number, n, (VideoRef){0});
-    send_tracked(s, number, &(Datagram){buf, n}, 1);
-    atomic_fetch_add(&S.st.bytes, n);
+    if ((type == MSG_AUDIO && !(s->caps & CAP_AUDIO)) || (type == MSG_ACCESS && !(s->caps & CAP_ACCESS))) {
+        // Only observers subscribed. Do not make the primary wait for an
+        // ACK on a packet it was never meant to receive.
+        atomic_store(&S.ring[number % RING].state, PKT_DONE);
+    } else {
+        tx_key(t, s);
+        WireHead h = head_for(s, type, number);
+        size_t n = seal(&t->sealer, &h, body, len, buf);
+        track(number, n, (VideoRef){0});
+        send_tracked(s, number, &(Datagram){buf, n}, 1);
+        atomic_fetch_add(&S.st.bytes, n);
+    }
+    if (!S.watchers) return;
+    // Clipboard and control data belong only to the controller.
+    if (type != MSG_FRAME && type != MSG_CURSOR && type != MSG_CURSOR_POS &&
+        type != MSG_MODE && type != MSG_ACCESS && type != MSG_AUDIO) return;
+    WireAccess view = {ACCESS_VIEW, VEIN_RELEASE};
+    for (unsigned i = 0; i < WATCHERS; i++) {
+        const Session *other = &S.watch[i].session;
+        if (!other->active || (type == MSG_AUDIO && !(other->caps & CAP_AUDIO)) ||
+            (type == MSG_ACCESS && !(other->caps & CAP_ACCESS))) continue;
+        size_t size = mirror_seal(t, i, number, type, type == MSG_ACCESS ? &view : body, len, buf);
+        plat_send(S.udp, &other->peer, other->peer_len, &(Datagram){buf, size}, 1);
+    }
 }
 
 // Seals and sends the packets of one chunk. `ends` are offsets in `t->out`.
@@ -280,6 +353,7 @@ static void send_tiles(Tx *t, const Session *s, uint64_t base, uint32_t count) {
     tx_key(t, s);
     uint32_t from = 0;
     for (uint32_t i = 0; i < count;) {
+        uint32_t first = from;
         uint32_t k = 0;
         for (; k < BATCH && i < count; k++, i++) {
             uint8_t *w = t->wire + (size_t)k * MAX_PACKET;
@@ -295,6 +369,17 @@ static void send_tiles(Tx *t, const Session *s, uint64_t base, uint32_t count) {
             atomic_fetch_add_explicit(&S.st.tile_bytes, v[j].len, memory_order_relaxed);
         }
         send_tracked(s, base + i - k, v, k);
+        if (S.watchers) for (unsigned j = 0; j < WATCHERS; j++) {
+            const Session *other = &S.watch[j].session;
+            if (!other->active || S.watch[j].streaming != S.mode_id) continue;
+            uint32_t at = first;
+            for (uint32_t l = 0; l < k; l++) {
+                uint32_t end = t->ends[i - k + l];
+                v[l].len = mirror_seal(t, j, base + i - k + l, MSG_TILES, t->out + at, end - at, v[l].data);
+                at = end;
+            }
+            plat_send(S.udp, &other->peer, other->peer_len, v, k);
+        }
     }
     atomic_fetch_add_explicit(&S.st.packets, count, memory_order_relaxed);
 }
@@ -358,14 +443,22 @@ static void send_cursor(Tx *t, const Session *s) {
         send_msg(t, s, MSG_CURSOR, &c, sizeof c);
         if (!S.cursor_on) break;
     }
+    // A viewer joining while the pointer is stationary needs both pieces.
+    if (S.cursor_on && S.positioned) send_msg(t, s, MSG_CURSOR_POS, &S.position, sizeof S.position);
 }
 
 // ---------------------------------------------------------------------------
 // Sound and clipboard
 
+uint32_t server_media_generation(void) { return atomic_load(&S.media_generation); }
+
 void server_sound(const int16_t *pcm, uint32_t flags) {
+    server_sound_for(server_media_generation(), pcm, flags);
+}
+
+void server_sound_for(uint32_t generation, const int16_t *pcm, uint32_t flags) {
     static WireAudio past[2];
-    static uint32_t number, quiet;
+    static uint32_t number, quiet, epoch;
     static bool silent = true;
     WireAudio w = {.flags = flags};
     bool sound = false;
@@ -373,25 +466,37 @@ void server_sound(const int16_t *pcm, uint32_t flags) {
         memcpy(w.pcm, pcm, sizeof w.pcm);
         for (size_t i = 0; i < AUDIO_FRAMES * 2 && !sound; i++) sound = pcm[i] != 0;
     }
-    quiet = sound ? 0 : quiet + 1;
-    // Many programs play silence for hours. After 200 ms of it, stop sending.
-    if (quiet >= 40) w.flags = AUDIO_END;
-    if (silent && !sound) return;
-    silent = w.flags & AUDIO_END;
-    w.number = ++number;
     pthread_mutex_lock(&S.mu);
-    if (S.ses.active && (S.ses.caps & CAP_AUDIO)) {
+    bool wanted = (S.ses.caps & CAP_AUDIO) != 0;
+    for (unsigned i = 0; S.watchers && !wanted && i < WATCHERS; i++)
+        wanted = S.watch[i].session.active && (S.watch[i].session.caps & CAP_AUDIO);
+    if (S.ses.active && wanted && !atomic_load(&S.closed) && generation == server_media_generation()) {
+        if (epoch != generation) {
+            memset(past, 0, sizeof past);
+            epoch = generation;
+            quiet = 0;
+            silent = true;
+        }
+        // Many programs play silence for hours. After 200 ms of it, stop sending.
+        if (silent && !sound) {
+            pthread_mutex_unlock(&S.mu);
+            return;
+        }
+        quiet = sound ? 0 : quiet + 1;
+        if (quiet >= 40) w.flags = AUDIO_END;
+        silent = w.flags & AUDIO_END;
+        w.number = ++number;
         Tx *t = &S.tx[TX_SOUND];
         send_msg(t, &S.ses, MSG_AUDIO, &w, sizeof w);
         // Once more, late enough that one bad moment on the link does not take both.
         if (past[number % 2].number) send_msg(t, &S.ses, MSG_AUDIO, &past[number % 2], sizeof w);
         if (silent) {
-            send_msg(t, &S.ses, MSG_AUDIO, &past[(number + 1) % 2], sizeof w);
+            if (past[(number + 1) % 2].number) send_msg(t, &S.ses, MSG_AUDIO, &past[(number + 1) % 2], sizeof w);
             send_msg(t, &S.ses, MSG_AUDIO, &w, sizeof w);
         }
+        past[number % 2] = w;
     }
     pthread_mutex_unlock(&S.mu);
-    past[number % 2] = w;
 }
 
 // Called with mu held.
@@ -400,8 +505,10 @@ static void clip_pump(Tx *t, uint64_t now) {
     for (size_t n; (n = clip_next(&S.clip.out, p, now));) send_msg(t, &S.ses, MSG_CLIP, p, n);
 }
 
-void server_clip(uint32_t kind, const uint8_t *data, uint32_t len) {
-    if (!S.ses.active || !(S.ses.caps & CAP_CLIP) || !len || len > CLIP_MAX) return;
+uint32_t server_clip_session(void) { return atomic_load(&S.clip_session); }
+
+void server_clip(uint32_t session, uint32_t kind, const uint8_t *data, uint32_t len) {
+    if (!session || session != server_clip_session() || !len || len > CLIP_MAX) return;
     uint8_t *d = must(malloc(len));
     memcpy(d, data, len);
     clip_offer(&S.clip.out, kind, d, len, now_us());
@@ -410,7 +517,7 @@ void server_clip(uint32_t kind, const uint8_t *data, uint32_t len) {
 }
 
 const uint8_t *server_clip_last(uint32_t *kind, uint32_t *len) {
-    if (!S.clip.sent || !S.clip.in.data || S.clip.in.next != S.clip.in.len) return NULL;
+    if (!server_clip_session() || !S.clip.sent || !S.clip.in.data || S.clip.in.next != S.clip.in.len) return NULL;
     *kind = S.clip.in.kind, *len = S.clip.in.len;
     return S.clip.in.data;
 }
@@ -477,6 +584,44 @@ static void on_ack(const WireAck *a, uint64_t now) {
     atomic_store(&S.cwnd, cwnd < 65536 ? 65536 : cwnd > (32u << 20) ? (32u << 20) : cwnd);
     S.ses.mode_acked = a->mode_id;
     S.ses.cursor_acked = a->cursor_id;
+}
+
+static void observer_ack(Watcher *w, const WireAck *a) {
+    uint64_t floor = atomic_load(&w->floor);
+    if (a->largest >= atomic_load(&S.number) || a->base > a->largest + 1 || a->base > floor + RING) return;
+    for (uint64_t n = floor; n < a->base; n++) atomic_store(&w->sent[n % RING], 0);
+    if (a->base > floor) atomic_store(&w->floor, a->base);
+    for (uint32_t j = 0; j < a->words; j++)
+        for (uint64_t bits = a->bits[j]; bits; bits &= bits - 1) {
+            uint64_t n = a->base + j * 64ull + (uint64_t)__builtin_ctzll(bits);
+            if (n >= floor && n <= a->largest) atomic_store(&w->sent[n % RING], 0);
+        }
+    w->session.mode_acked = a->mode_id;
+    w->session.cursor_acked = a->cursor_id;
+}
+
+// Repair by sending the current pixels again. A slow or absent viewer cannot
+// stall the controller's congestion window or grow a queue of stale pictures.
+static void observer_losses(Watcher *w, uint64_t now) {
+    uint64_t top = atomic_load(&S.number), start = atomic_load(&w->floor);
+    if (top - start > RING) {
+        if (S.state) memset(S.state, ST_FORCE, S.tiles);
+        start = top - RING;
+    }
+    uint64_t first = top;
+    for (uint64_t base = start; base < top; base += 64) {
+        uint64_t lost = 0;
+        for (uint64_t n = base; n < top && n < base + 64; n++) {
+            uint32_t stamp = atomic_load(&w->sent[n % RING]);
+            if (!stamp) continue;
+            if ((int32_t)((uint32_t)now - stamp) >= 100000) {
+                atomic_store(&w->sent[n % RING], 0);
+                lost |= 1ull << (n - base);
+            } else if (n < first) first = n;
+        }
+        if (lost && S.tiles) vein_mark_lost(S.carrier, S.tiles, base, lost, S.state, S.tiles);
+    }
+    atomic_store(&w->floor, first);
 }
 
 // Turns lost packets into forced tiles. Called with mu held and the encoder idle.
@@ -678,7 +823,14 @@ static void wait_idle(void) {
     while (S.busy) pthread_cond_wait(&S.idle, &S.mu);
 }
 
-static bool video_ready(void) { return S.vid.enc && S.ses.active && (S.ses.caps & CAP_VIDEO); }
+// Session changes reset the video canvas, picture list and packet ring. A
+// hardware encode can finish and discard its old result by epoch, but the
+// upload and send phases need to finish using those buffers first.
+static void wait_stream_idle(void) {
+    while (S.busy || S.vid.transferring) pthread_cond_wait(&S.idle, &S.mu);
+}
+
+static bool video_ready(void) { return S.vid.enc && S.ses.active && (S.ses.caps & CAP_VIDEO) && !S.watchers && !atomic_load(&S.closed); }
 
 // Forgets the motion seen so far. Called with mu held and the encoder idle.
 static void video_reset(void) {
@@ -690,7 +842,6 @@ static void video_reset(void) {
     memset(S.vid.bits_sent, 0, S.vid.bits_len);
     for (int i = 0; i < VIDEO_KEEP; i++) S.vid.pic[i].id = S.vid.pic[i].left = 0;
     S.vid.count = S.vid.moving = S.vid.open = 0;
-    S.vid.next = 1;
     S.vid.all = S.vid.full = false;
     S.vid.key = true;
     S.vid.rate = S.vid.cap < 40000000 ? S.vid.cap : 40000000;
@@ -895,8 +1046,9 @@ static void *video(void *arg) {
             pthread_cond_signal(&S.wake);
             continue;
         }
-        v->busy = true;
+        v->busy = v->transferring = true;
         Session s = S.ses;
+        uint32_t generation = S.media_generation;
         bool key = v->key;
         v->key = false;
         bool same = !key && !memcmp(v->bits, v->bits_sent, v->bits_len);
@@ -909,6 +1061,8 @@ static void *video(void *arg) {
         pthread_mutex_unlock(&S.mu);
         bool ok = videnc_upload(v->enc, y, y + (size_t)v->cw * v->ch, v->cw);
         pthread_mutex_lock(&S.mu);
+        v->transferring = false;
+        pthread_cond_broadcast(&S.idle);
         v->full = false;
         pthread_cond_signal(&S.wake);
         pthread_mutex_unlock(&S.mu);
@@ -918,7 +1072,7 @@ static void *video(void *arg) {
         v->busy = false;
         pthread_cond_broadcast(&v->done);
         v->encode_us = v->encode_us ? (uint32_t)((v->encode_us * 15ull + (now - began)) / 16) : (uint32_t)(now - began);
-        if (s.epoch != S.ses.epoch || !S.ses.active) {
+        if (generation != S.media_generation || !video_ready()) {
             v->key = true;
             continue;
         }
@@ -939,16 +1093,23 @@ static void *video(void *arg) {
         atomic_fetch_add(&S.st.pictures, 1);
         atomic_fetch_add(&S.st.video_tiles, shown);
         video_rate(now);
+        v->transferring = true;
         pthread_mutex_unlock(&S.mu);
         // Only this thread reuses a picture, so it can be read without the lock.
         send_parts(&S.tx[TX_VIDEO], &s, pic, 0, pic->parts);
         pthread_mutex_lock(&S.mu);
+        v->transferring = false;
+        pthread_cond_broadcast(&S.idle);
+        pthread_cond_signal(&S.wake);
     }
     return NULL;
 }
 
 // Rebuilds tile state when the scanout size changes. Called with mu held and the encoder idle.
 static void set_mode(uint32_t w, uint32_t h, uint32_t stride) {
+    // Drop the previous mode's repair queue while its buffers still match,
+    // including when the encoder cannot be reopened at the new size.
+    video_reset();
     S.mode_w = w, S.mode_h = h, S.mode_stride = stride;
     S.mode_id++;
     uint32_t cols = (w + TILE - 1) / TILE, rows = (h + TILE - 1) / TILE;
@@ -1078,10 +1239,95 @@ static void frame_pass(uint64_t now) {
     pthread_cond_broadcast(&S.idle);
 }
 
-static void end_session(void) {
+static const char *peer_name(char host[64]) {
+    strcpy(host, "?");
+    if (S.ses.peer.ss_family == AF_INET) inet_ntop(AF_INET, &((struct sockaddr_in *)&S.ses.peer)->sin_addr, host, 64);
+    else inet_ntop(AF_INET6, &((struct sockaddr_in6 *)&S.ses.peer)->sin6_addr, host, 64);
+    return strncmp(host, "::ffff:", 7) ? host : host + 7;
+}
+
+static void report_clients(void) {
+    if (!S.cfg.connected || atomic_load(&S.closed)) return;
+    char host[64], text[112];
+    const char *name = S.ses.device.id ? S.ses.device.name : peer_name(host);
+    if (S.ses.viewing && S.watchers) snprintf(text, sizeof text, "%u viewers", S.watchers + 1);
+    else if (S.ses.viewing) snprintf(text, sizeof text, "%s (view only)", name);
+    else if (S.watchers) snprintf(text, sizeof text, "%s + %u viewer%s", name, S.watchers, S.watchers == 1 ? "" : "s");
+    else snprintf(text, sizeof text, "%s", name);
+    S.cfg.connected(true, text);
+}
+
+static void reset_clipboard(void) {
+    atomic_store(&S.clip_session, 0);
+    clip_stop(&S.clip.out);
+    free(S.clip.in.data);
+    S.clip.in = (ClipIn){0}, S.clip.sent = false;
+}
+
+static void enable_clipboard(void) {
+    static uint32_t serial;
+    if (!(S.ses.caps & CAP_CLIP) || S.ses.viewing || atomic_load(&S.closed)) return;
+    if (!++serial) serial++;
+    atomic_store(&S.clip_session, serial);
+}
+
+static void end_session(bool stop_capture) {
+    reset_clipboard();
     S.ses.active = false;
     if (S.cfg.input_release) S.cfg.input_release();
-    if (S.cfg.connected) S.cfg.connected(false, NULL);
+    if (stop_capture && S.cfg.connected) S.cfg.connected(false, NULL);
+}
+
+static void start_primary(Session s);
+
+static void remove_watcher(Watcher *w) {
+    w->session = (Session){0};
+    S.watchers--;
+}
+
+// Hold mu, with no frame pass in flight. Losing the controlling computer
+// never grants input to an observer or ends a different device's session.
+static void leave_primary(void) {
+    end_session(!S.watchers);
+    for (unsigned i = 0; i < WATCHERS; i++) {
+        Watcher *w = &S.watch[i];
+        if (w->session.active) {
+            Session next = w->session;
+            remove_watcher(w);
+            start_primary(next);
+            break;
+        }
+    }
+}
+
+static void check_devices(uint64_t now) {
+    static uint64_t checked;
+    Devices a;
+    bool check = S.cfg.devices && now - checked >= 500000;
+    if (check) {
+        checked = now;
+        if (!devices_read(S.cfg.devices, &a)) a = (Devices){.legacy_disabled = true};
+    }
+    unsigned before = S.watchers;
+    for (unsigned i = 0; i < WATCHERS; i++) {
+        Watcher *w = &S.watch[i];
+        if (!w->session.active) continue;
+        bool revoked = check && !devices_current(&a, &w->session.device);
+        if (revoked || now - w->session.heard_us > 5000000) {
+            if (revoked) dismiss(&w->session, ACCESS_REVOKED);
+            remove_watcher(w);
+        } else observer_losses(w, now);
+    }
+    bool revoked = check && !devices_current(&a, &S.ses.device);
+    if (revoked || now - S.ses.heard_us > 5000000) {
+        if (revoked) dismiss(&S.ses, ACCESS_REVOKED);
+        leave_primary();
+    } else if (before != S.watchers) report_clients();
+}
+
+static void send_access(Tx *t) {
+    WireAccess a = {S.ses.viewing ? ACCESS_VIEW : ACCESS_CONTROL, VEIN_RELEASE};
+    send_msg(t, &S.ses, MSG_ACCESS, &a, sizeof a);
 }
 
 static void *encoder(void *arg) {
@@ -1093,15 +1339,15 @@ static void *encoder(void *arg) {
     for (;;) {
         uint64_t now = now_us(), next = now + 100000;
         if (S.cfg.taking) S.cfg.taking();
-        bool on = S.ses.active && S.scan.px;
-        if (S.ses.active && now - S.ses.heard_us > 5000000) {
-            server_say("client timed out");
-            end_session(), on = false;
-        }
+        if (S.ses.active && !S.vid.transferring) check_devices(now);
+        bool on = S.ses.active && S.scan.px && !atomic_load(&S.closed);
         // An idle screen sends nothing, so say something for the client's timeout.
         if (S.ses.active && now - alive_at > 1000000) {
             WireInputAck a = {S.ses.input_next};
             send_msg(&S.tx[TX_ENCODER], &S.ses, MSG_INPUT_ACK, &a, sizeof a);
+            if ((S.ses.caps & CAP_ACCESS) || S.watchers) send_access(&S.tx[TX_ENCODER]);
+            if ((S.watchers || S.ses.viewing) && S.cursor_on && S.positioned && !atomic_load(&S.closed))
+                send_msg(&S.tx[TX_ENCODER], &S.ses, MSG_CURSOR_POS, &S.position, sizeof S.position);
             alive_at = now;
         }
         // Also while the guest's screen sleeps: sound and the clipboard go on.
@@ -1118,17 +1364,31 @@ static void *encoder(void *arg) {
         }
         if (on) {
             if (S.scan.w != S.mode_w || S.scan.h != S.mode_h || S.scan.stride != S.mode_stride) {
-                if (S.vid.busy) {
-                    pthread_cond_wait(&S.vid.done, &S.mu);
+                if (S.vid.busy || S.vid.transferring) {
+                    pthread_cond_wait(S.vid.busy ? &S.vid.done : &S.idle, &S.mu);
                     continue;
                 }
                 set_mode(S.scan.w, S.scan.h, S.scan.stride);
                 sync_at = 0;
             }
-            bool synced = S.ses.mode_acked == S.mode_id && S.ses.cursor_acked == S.cursor_id;
+            bool mode = S.ses.mode_acked == S.mode_id, cursor = S.ses.cursor_acked == S.cursor_id;
+            for (unsigned i = 0; S.watchers && i < WATCHERS; i++) {
+                const Session *s = &S.watch[i].session;
+                if (!s->active) continue;
+                // An observer may still be drawing the previous resolution.
+                // Send its initial tiles only after it confirms the new mode;
+                // the controller need not wait for a slow observer.
+                if (s->mode_acked == S.mode_id && S.watch[i].streaming != S.mode_id) {
+                    S.watch[i].streaming = S.mode_id;
+                    memset(S.state, ST_FORCE, S.tiles);
+                }
+                mode &= s->mode_acked == S.mode_id;
+                cursor &= s->cursor_acked == S.cursor_id;
+            }
+            bool synced = mode && cursor;
             if (!synced && now >= sync_at) {
-                if (S.ses.mode_acked != S.mode_id) send_mode(&S.tx[TX_ENCODER], &S.ses);
-                if (S.ses.cursor_acked != S.cursor_id) send_cursor(&S.tx[TX_ENCODER], &S.ses);
+                if (!mode) send_mode(&S.tx[TX_ENCODER], &S.ses);
+                if (!cursor) send_cursor(&S.tx[TX_ENCODER], &S.ses);
                 sync_at = now + 20000;
             }
             if (!synced && sync_at < next) next = sync_at;
@@ -1156,7 +1416,8 @@ static void *encoder(void *arg) {
         if (S.ses.active && atomic_load(&S.inflight) > 0 && now + 2000 < next) next = now + 2000;
         uint64_t due = S.cfg.taken ? S.cfg.taken(now) : UINT64_MAX;
         if (due < next) next = due;
-        bool again = S.ses.active && S.scan.px && S.damaged && S.ses.mode_acked == S.mode_id && !S.blocked && !S.vid.full;
+        bool again = S.ses.active && S.scan.px && !atomic_load(&S.closed) && S.damaged &&
+                     S.ses.mode_acked == S.mode_id && !S.blocked && !S.vid.full;
         if (again || !due) continue;
         plat_wait(&S.wake, &S.mu, next);
     }
@@ -1166,44 +1427,61 @@ static void *encoder(void *arg) {
 // ---------------------------------------------------------------------------
 // Client packets
 
+// Owned by the receive thread. Invalidate immediately when a claim changes
+// the credential so a retry never authenticates against the consumed code.
+static uint64_t devices_loaded;
 static void on_hello(const uint8_t *buf, size_t len, const struct sockaddr_storage *from, socklen_t from_len) {
     WireHello h;
     uint8_t mac[32];
     if (len != sizeof h) return;
     memcpy(&h, buf, sizeof h);
     if (h.version != VEIN_VERSION || atomic_load(&S.closed)) return;
-    hello_mac(&h, S.cfg.psk, mac);
-    if (!mac_equal(mac, h.mac)) return;
-
+    // Read at most ten times a second, even in a burst of HELLOs. The
+    // authoritative file is checked again after the authenticated READY.
+    static Devices a;
+    uint64_t now = now_us();
+    if (S.cfg.devices && (!devices_loaded || now - devices_loaded > 100000)) {
+        if (!devices_read(S.cfg.devices, &a)) return;
+        devices_loaded = now;
+    }
+    Device device = {.control = true};
+    const uint8_t *psk = S.cfg.psk;
+    hello_mac(&h, psk, mac);
+    if (a.legacy_disabled || !mac_equal(mac, h.mac)) {
+        for (size_t i = 0; i < a.count; i++) {
+            hello_mac(&h, a.items[i].key, mac);
+            if (mac_equal(mac, h.mac)) { device = a.items[i]; break; }
+        }
+        if (!device.id) return;
+        psk = device.key;
+    }
     static uint32_t epoch;
-    Session s = {.id = 0, .epoch = ++epoch, .peer = *from, .peer_len = from_len};
+    Session s = {.epoch = ++epoch, .peer = *from, .peer_len = from_len, .device = device, .heard_us = now};
     plat_random(&s.id, sizeof s.id);
     uint32_t mtu = h.mtu < 1200 ? 1200 : h.mtu > MAX_PACKET ? MAX_PACKET : h.mtu;
     // IPv6 and UDP headers, then ours.
     s.payload = mtu - 48 - sizeof(WireHead) - VEIN_TAG;
 
-    WireWelcome w = {MSG_WELCOME, VEIN_VERSION, 0, s.id, {0}, {0}};
+    WireWelcome w = {MSG_WELCOME, VEIN_VERSION, WELCOME_ACCESS, s.id, {0}, {0}};
     Eph *mine = eph_new(w.pub);
-    bool ok = keys_derive(&s.keys, mine, h.pub, S.cfg.psk, h.pub, w.pub);
+    bool ok = keys_derive(&s.keys, mine, h.pub, psk, h.pub, w.pub);
     eph_free(mine);
     if (!ok) return;
-    welcome_mac(&w, h.pub, S.cfg.psk, w.mac);
+    welcome_mac(&w, h.pub, psk, w.mac);
     pthread_mutex_lock(&S.mu);
     // Not active until the client proves it holds the keys with READY.
-    pending = s;
+    if (!atomic_load(&S.closed)) pending[epoch % PENDING] = s;
     pthread_mutex_unlock(&S.mu);
     plat_send(S.udp, from, from_len, &(Datagram){&w, sizeof w}, 1);
 }
 
-static void start_session(uint32_t caps) {
-    wait_idle();
-    // Another client may have held keys down.
-    if (S.ses.active) end_session();
-    S.ses = pending;
-    S.ses.caps = caps;
-    pending = (Session){0};
-    S.ses.active = true;
-    S.ses.heard_us = now_us();
+static void start_primary(Session s) {
+    S.ses = s;
+    S.media_generation++;
+    for (unsigned i = 0; i < WATCHERS; i++) if (S.watch[i].session.active) {
+        if (S.ses.payload > S.watch[i].session.payload) S.ses.payload = S.watch[i].session.payload;
+        S.ses.caps &= ~CAP_VIDEO;
+    }
     uint64_t n = atomic_load(&S.number);
     for (size_t i = 0; i < RING; i++) atomic_store(&S.ring[i].state, PKT_NONE);
     atomic_store(&S.floor, n);
@@ -1217,16 +1495,70 @@ static void start_session(uint32_t caps) {
     memset(&S.soft, 0, sizeof S.soft);
     if (S.state) memset(S.state, ST_FORCE, S.tiles);
     if (S.carrier) memset(S.carrier, 0, S.tiles * sizeof *S.carrier);
+    // Picture numbers belong to the session. A mode change or suspension
+    // must not reuse a number still referenced by an old acknowledgement.
+    S.vid.next = 1;
     video_reset();
-    clip_stop(&S.clip.out);
-    free(S.clip.in.data);
-    S.clip.in = (ClipIn){0}, S.clip.sent = false;
-    char host[64] = "?";
-    if (S.ses.peer.ss_family == AF_INET) inet_ntop(AF_INET, &((struct sockaddr_in *)&S.ses.peer)->sin_addr, host, sizeof host);
-    else inet_ntop(AF_INET6, &((struct sockaddr_in6 *)&S.ses.peer)->sin6_addr, host, sizeof host);
-    const char *who = strncmp(host, "::ffff:", 7) ? host : host + 7;   // IPv4 on a socket for both
-    server_say("client connected from %s, payload %u%s", who, S.ses.payload, S.ses.caps & CAP_VIDEO ? ", takes video" : "");
-    if (S.cfg.connected) S.cfg.connected(true, who);
+    enable_clipboard();
+    char host[64];
+    server_say("client connected from %s, payload %u%s", peer_name(host), S.ses.payload, S.ses.caps & CAP_VIDEO ? ", takes video" : "");
+    report_clients();
+    if ((S.ses.caps & CAP_ACCESS) || S.watchers) send_access(&S.tx[TX_ENCODER]);
+}
+
+static void add_watcher(Session s) {
+    for (unsigned i = 0; i < WATCHERS; i++) {
+        Watcher *w = &S.watch[i];
+        if (w->session.active) continue;
+        w->session = s;
+        w->streaming = 0;
+        w->session.caps &= ~(CAP_VIDEO | CAP_CLIP);
+        for (size_t j = 0; j < RING; j++) atomic_store(&w->sent[j], 0);
+        atomic_store(&w->floor, atomic_load(&S.number));
+        S.watchers++;
+        S.media_generation++;
+        break;
+    }
+}
+
+static void join_session(Session s, const uint8_t *body, size_t len) {
+    if (len != 0 && len != sizeof(WireReady) && len != sizeof(WireClaim)) return;
+    if (len) memcpy(&s.caps, body, sizeof s.caps);
+    if (len == sizeof(WireClaim) && !(s.caps & CAP_ACCESS)) return;
+    if (now_us() - s.heard_us > 5000000) return;
+    wait_stream_idle();
+    if (atomic_load(&S.closed)) return;
+    if (len == sizeof(WireClaim)) devices_loaded = 0;
+    if (!devices_accept(S.cfg.devices, &s.device, len == sizeof(WireClaim) ? body + 4 : NULL)) {
+        dismiss(&s, ACCESS_REVOKED);
+        return;
+    }
+    s.viewing = !s.device.control || (s.caps & CAP_VIEW);
+    if (s.viewing) s.caps &= ~CAP_CLIP;
+    s.active = true;
+    s.heard_us = now_us();
+    if (S.ses.active) {
+        if (!s.viewing && !S.ses.viewing) {
+            if ((s.caps & (CAP_ACCESS | CAP_TAKE)) != (CAP_ACCESS | CAP_TAKE)) { dismiss(&s, ACCESS_BUSY); return; }
+            dismiss(&S.ses, ACCESS_MOVED);
+            end_session(false);
+        } else {
+            if (S.watchers + (s.viewing && S.ses.viewing) >= WATCHERS) { dismiss(&s, ACCESS_FULL); return; }
+            if (s.viewing) {
+                add_watcher(s);
+                if (S.ses.payload > s.payload) S.ses.payload = s.payload;
+                // One common tile stream supports every decoder. Switch back
+                // to video on the next independent controller connection.
+                S.ses.caps &= ~CAP_VIDEO;
+                video_reset();
+                report_clients();
+                send_access(&S.tx[TX_RX]);
+                return;
+            }
+            add_watcher(S.ses); // first controller joins an existing audience
+        }
+    }
+    start_primary(s);
 }
 
 // Accepts each packet number once, within a 64-packet window.
@@ -1250,7 +1582,7 @@ static void on_input(const uint8_t *body, size_t len) {
     if (in.count > INPUT_MAX || len != 8 + in.count * sizeof(WireEvent)) return;
     uint32_t skip = S.ses.input_next - in.first;
     for (uint32_t i = skip; i < in.count; i++) {
-        if (in.events[i].dev < DEV_COUNT && S.cfg.input) S.cfg.input(&in.events[i]);
+        if (in.events[i].dev < DEV_COUNT && S.cfg.input && !atomic_load(&S.closed)) S.cfg.input(&in.events[i]);
         S.ses.input_next++;
     }
     WireInputAck a = {S.ses.input_next};
@@ -1272,46 +1604,77 @@ static void *rx(void *arg) {
             continue;
         }
         WireHead h;
-        if ((size_t)n < sizeof h + VEIN_TAG) continue;
+        if ((size_t)n < sizeof h + VEIN_TAG || buf[1] != VEIN_VERSION) continue;
         memcpy(&h, buf, sizeof h);
         pthread_mutex_lock(&S.mu);
-        bool ready = !atomic_load(&S.closed) && pending.epoch && h.session == pending.id && h.type == MSG_READY;
-        Session *s = ready ? &pending : &S.ses;
+        bool ready = h.type == MSG_READY;
+        Session *s = &S.ses;
+        Watcher *watcher = NULL;
+        if (ready) {
+            if (atomic_load(&S.closed)) goto out;
+            size_t i = 0;
+            while (i < PENDING && (!pending[i].epoch || pending[i].id != h.session)) i++;
+            if (i == PENDING) goto out;
+            s = &pending[i];
+        } else if (h.session != s->id) {
+            for (unsigned i = 0; i < WATCHERS; i++) if (S.watch[i].session.active && h.session == S.watch[i].session.id) {
+                watcher = &S.watch[i];
+                s = &watcher->session;
+                break;
+            }
+        }
         if (!s->epoch || h.session != s->id || (!ready && !s->active)) goto out;
         if (open_epoch != s->epoch) sealer_init(&open, s->keys.c2s, false), open_epoch = s->epoch;
         uint8_t *body;
         int len = unseal(&open, buf, (size_t)n, &body);
         if (len < 0 || !fresh(s, h.number)) goto out;
         if (ready) {
-            WireReady w = {0};
-            if ((size_t)len == sizeof w) memcpy(&w, body, sizeof w);
-            start_session(w.caps), s = &S.ses;
+            Session incoming = *s;
+            *s = (Session){0};
+            incoming.peer = from, incoming.peer_len = from_len;
+            join_session(incoming, body, (size_t)len);
+            pthread_cond_signal(&S.wake);
+            goto out;
         }
         uint64_t now = now_us();
         s->heard_us = now;
         // Follow the client if its address changes; the packet is authentic.
-        s->peer = from, s->peer_len = from_len;
+        if (!watcher || !S.busy) s->peer = from, s->peer_len = from_len;
+        if (h.type == MSG_BYE) {
+            uint32_t epoch = s->epoch;
+            wait_stream_idle();
+            if (s->active && s->epoch == epoch) {
+                if (watcher) { remove_watcher(watcher); report_clients(); }
+                else leave_primary();
+            }
+            pthread_cond_signal(&S.wake);
+            goto out;
+        }
         if (h.type == MSG_ACK) {
             WireAck a;
             const size_t fixed = offsetof(WireAck, bits);
             if ((size_t)len >= fixed && (size_t)len <= sizeof a) {
                 memcpy(&a, body, (size_t)len);
-                if (a.words <= ACK_WORDS && (size_t)len == fixed + a.words * 8) on_ack(&a, now);
+                if (a.words <= ACK_WORDS && (size_t)len == fixed + a.words * 8) {
+                    if (watcher) observer_ack(watcher, &a);
+                    else on_ack(&a, now);
+                }
             }
+        } else if (!watcher && h.type == MSG_KEY && video_ready()) {
+            S.vid.key = true; // a solo viewer may need a new key picture too
+        } else if (watcher || s->viewing) {
+            // Authorisation is a server decision, including for clipboard
+            // transfers and for a viewer promoted to primary on disconnect.
+            goto out;
         } else if (h.type == MSG_INPUT) {
             on_input(body, (size_t)len);
-        } else if (h.type == MSG_KEY) {
-            S.vid.key = true;
-        } else if (h.type == MSG_CLIP) {
+        } else if (h.type == MSG_CLIP && server_clip_session()) {
             on_clip(body, (size_t)len);
-        } else if (h.type == MSG_CLIP_ACK && (size_t)len == sizeof(WireClipAck)) {
+        } else if (h.type == MSG_CLIP_ACK && server_clip_session() && (size_t)len == sizeof(WireClipAck)) {
             WireClipAck a;
             memcpy(&a, body, sizeof a);
             clip_acked(&S.clip.out, &a, now);
             clip_pump(&S.tx[TX_RX], now);
-        } else if (h.type == MSG_BYE) {
-            server_say("client left");
-            end_session();
         }
         if (S.blocked || h.type != MSG_INPUT) pthread_cond_signal(&S.wake);
     out:
@@ -1338,13 +1701,38 @@ static void *stats(void *arg) {
 // ---------------------------------------------------------------------------
 // For the source
 
+void server_suspend(void) {
+    pthread_mutex_lock(&S.mu);
+    atomic_store(&S.closed, true);
+    wait_stream_idle();
+    memset(pending, 0, sizeof pending);
+    if (S.ses.active) {
+        video_reset();
+        reset_clipboard();
+        if (S.cfg.input_release) S.cfg.input_release();
+        if (S.cfg.connected) S.cfg.connected(false, NULL);
+    }
+    pthread_mutex_unlock(&S.mu);
+}
+
 void server_allow(bool on) {
     pthread_mutex_lock(&S.mu);
-    atomic_store(&S.closed, !on);
+    bool closed = atomic_exchange(&S.closed, !on);
     if (!on) {
-        wait_idle();
-        pending = (Session){0};
-        if (S.ses.active) end_session();
+        wait_stream_idle();
+        memset(pending, 0, sizeof pending);
+        for (unsigned i = 0; i < WATCHERS; i++) if (S.watch[i].session.active) {
+            dismiss(&S.watch[i].session, ACCESS_REVOKED);
+            remove_watcher(&S.watch[i]);
+        }
+        if (S.ses.active) { dismiss(&S.ses, ACCESS_REVOKED); end_session(true); }
+    } else if (closed && S.ses.active) {
+        S.media_generation++;
+        enable_clipboard();
+        report_clients();
+        if (S.state) memset(S.state, ST_FORCE, S.tiles);
+        S.vid.key = true;
+        pthread_cond_signal(&S.wake);
     }
     pthread_mutex_unlock(&S.mu);
 }
@@ -1377,17 +1765,26 @@ void server_cursor(const uint8_t *bgra, uint32_t hot_x, uint32_t hot_y) {
     S.hot_x = (uint16_t)(hot_x < CURSOR_SIDE ? hot_x : 0);
     S.hot_y = (uint16_t)(hot_y < CURSOR_SIDE ? hot_y : 0);
     S.cursor_id++;
-    if (S.ses.active) send_cursor(&S.tx[TX_SOURCE], &S.ses);
+    if (S.ses.active && !atomic_load(&S.closed)) send_cursor(&S.tx[TX_SOURCE], &S.ses);
 }
 
 void server_cursor_at(int32_t x, int32_t y) {
-    if (!S.ses.active) return;
-    WireCursorPos p = {x, y};
-    send_msg(&S.tx[TX_SOURCE], &S.ses, MSG_CURSOR_POS, &p, sizeof p);
+    S.positioned = true;
+    S.position = (WireCursorPos){x, y};
+    if (S.ses.active && !atomic_load(&S.closed)) send_msg(&S.tx[TX_SOURCE], &S.ses, MSG_CURSOR_POS, &S.position, sizeof S.position);
 }
 
 bool server_start(const ServerConfig *c, char *why, size_t why_len) {
     S.cfg = *c;
+    if (c->devices) {
+        Devices a;
+        if (!devices_read(c->devices, &a)) {
+            snprintf(why, why_len, "cannot open the private pairing directory or device list");
+            return false;
+        }
+        size_t len = strlen(c->devices) + 1;
+        S.cfg.devices = memcpy(must(malloc(len)), c->devices, len);
+    }
     int cpus = plat_cpus();
     S.workers = c->workers >= 0 ? c->workers : cpus > 8 ? 7 : cpus - 1;
     if (S.workers > MAX_WORKERS) S.workers = MAX_WORKERS;
@@ -1403,6 +1800,7 @@ bool server_start(const ServerConfig *c, char *why, size_t why_len) {
     S.vid.ref = must(calloc(RING, sizeof *S.vid.ref));
     atomic_store(&S.number, 1);
     atomic_store(&S.floor, 1);
+    atomic_store(&S.closed, c->paused);
     S.cursor_id = 1;
     for (size_t i = 0; i < sizeof S.tx / sizeof *S.tx; i++)
         if (i < (size_t)S.workers || i == TX_ENCODER || i == TX_VIDEO) S.tx[i].wire = must(malloc((size_t)BATCH * MAX_PACKET));

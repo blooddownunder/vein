@@ -2,6 +2,7 @@
 #import <AppKit/AppKit.h>
 #import <IOKit/hidsystem/IOHIDLib.h>
 #import <IOKit/hidsystem/ev_keymap.h>
+#include <stdatomic.h>
 #include "wire.h"
 #include "mac_input.h"
 
@@ -22,6 +23,7 @@ static uint8_t to_mac[256];
 
 static struct {
     dispatch_queue_t q;
+    _Atomic uint32_t generation;
     CGEventSourceRef src;
     dispatch_source_t again;
     uint16_t repeat;
@@ -114,7 +116,8 @@ static void press(uint16_t c, bool down) {
     I.repeat = c;
     I.again = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, I.q);
     dispatch_source_set_timer(I.again, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * 1e9)), (uint64_t)(gap * 1e9), 1000000);
-    dispatch_source_set_event_handler(I.again, ^{ if (I.repeat == c) key(c, true, true); });
+    uint32_t generation = atomic_load(&I.generation);
+    dispatch_source_set_event_handler(I.again, ^{ if (I.repeat == c && atomic_load(&I.generation) == generation) key(c, true, true); });
     dispatch_resume(I.again);
 }
 
@@ -192,15 +195,19 @@ void mac_input_start(void) {
 void mac_input_display(CGDirectDisplayID d) { dispatch_async(I.q, ^{ I.display = d; }); }
 void mac_input(const WireEvent *e) {
     WireEvent v = *e;
-    dispatch_async(I.q, ^{ take(v); });
+    uint32_t generation = atomic_load(&I.generation);
+    dispatch_async(I.q, ^{ if (generation == atomic_load(&I.generation)) take(v); });
 }
 void mac_input_release(void) {
+    atomic_fetch_add(&I.generation, 1);
     dispatch_async(I.q, ^{
         stop_repeat();
+        I.move = I.fine = false;
         for (uint16_t c = 0; c < 256; c++)
             if (I.held[c]) press(c, false);
         for (int b = 0; b < 5; b++)
             if (I.button[b]) button(b, false);
-        I.fine = false;
+        I.rest_x = I.rest_y = 0;
+        I.clicks = 0;
     });
 }

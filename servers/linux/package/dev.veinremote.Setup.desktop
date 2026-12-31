@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Vein Sharing
+Comment=Share your desktop and manage access
+Type=Application
+Categories=Network;RemoteAccess;
+Exec=/usr/bin/vein-setup menu
+Icon=preferences-desktop-remote-desktop
+Terminal=true

@@ -33,13 +33,16 @@ bool decoder_push(Decoder *d, uint32_t picture, bool key, const uint8_t *data, s
 
 int main(int argc, char **argv) {
     bool sound = argc == 5 && !strcmp(argv[4], "audio");
-    if (argc != 4 && !sound) return 2;
-    uint8_t psk[32];
+    bool watch = argc == 5 && !strcmp(argv[4], "view");
+    bool claim = watch || (argc == 5 && !strcmp(argv[4], "control"));
+    if (argc != 4 && !sound && !claim) return 2;
+    uint8_t psk[32], token[32];
     FILE *f = fopen(argv[2], "rb");
     if (!f || fread(psk, 1, sizeof psk, f) != sizeof psk) return 3;
+    if (claim && fread(token, 1, sizeof token, f) != sizeof token) return 3;
     fclose(f);
     output = argv[3];
-    VeinClient *c = vein_open("127.0.0.1", atoi(argv[1]), psk, sound, false);
+    VeinClient *c = vein_open_device("127.0.0.1", atoi(argv[1]), psk, claim ? token : NULL, VEIN_CONNECT, sound, false);
     if (!c) return 3;
     bool shown = false;
     for (int i = 0; i < 500 && (!shown || atomic_load(&decoded) < 2); ++i) {
@@ -52,6 +55,7 @@ int main(int argc, char **argv) {
         usleep(10000);
     }
     if (!shown || atomic_load(&decoded) < 2) return 4;
+    if (claim && (!vein_claimed(c) || vein_read_only(c) != watch)) return 7;
     if (sound) {
         bool heard = false;
         for (int i = 0; i < 200 && !heard; ++i) {
@@ -72,7 +76,7 @@ int main(int argc, char **argv) {
     vein_key(c, 30, false);
     vein_key(c, 29, false);
     usleep(250000);
-    if (vein_stats(c).input_us == 0) return 5;
+    if (!watch && vein_stats(c).input_us == 0) return 5;
     vein_close(c);
     usleep(100000);
     return 0;

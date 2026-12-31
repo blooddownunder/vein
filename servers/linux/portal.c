@@ -35,7 +35,7 @@
 #define QUEUE 4096u
 #define DONE_MAX 64u
 
-typedef enum { SHUT, OPEN, LOCKED, STOPPED } State;
+typedef enum { STOPPED, OPEN, LOCKED } State;
 
 static struct {
     // The bus thread's own.
@@ -57,7 +57,7 @@ static struct {
     Clip mine; // what the desktop's clipboard holds of the client's
 
     int wake;
-    _Atomic bool on, lost;
+    _Atomic bool on, lost, failed;
     // Guarded by `mu`: from other threads for the bus thread.
     pthread_mutex_t mu;
     WireEvent queue[QUEUE];
@@ -228,25 +228,23 @@ static void on_state(void *arg, enum pw_stream_state old, enum pw_stream_state n
     // A change of the screen's mode ends GNOME's stream without another word.
     if (old == PW_STREAM_STATE_STREAMING && now != old) atomic_store(&P.lost, true), wake();
     if (now == PW_STREAM_STATE_STREAMING) atomic_store(&P.lost, false);
-    if (now == PW_STREAM_STATE_ERROR) server_say("no picture: %s", error ? error : "PipeWire failed");
+    if (now == PW_STREAM_STATE_ERROR) {
+        server_say("no picture: %s", error ? error : "PipeWire failed");
+        if (old != PW_STREAM_STATE_STREAMING) atomic_store(&P.failed, true), wake();
+    }
 }
 
 static const struct pw_stream_events stream_events = {.version = PW_VERSION_STREAM_EVENTS, .state_changed = on_state, .param_changed = on_format, .process = on_process};
 
-typedef struct {
-    int fd;
-    uint32_t node;
-} Remote;
-
-// On PipeWire's thread. `fd` below 0 ends the pictures.
-static int cast(struct spa_loop *l, bool async, uint32_t seq, const void *data, size_t size, void *arg) {
-    (void)l, (void)async, (void)seq, (void)size, (void)arg;
-    const Remote *r = data;
+// With the PipeWire loop locked. `fd` below 0 ends the pictures.
+static void cast(int fd) {
     if (P.stream) pw_stream_destroy(P.stream), P.stream = NULL;
     if (P.core) pw_core_disconnect(P.core), P.core = NULL;
+    atomic_store(&P.lost, false);
+    atomic_store(&P.failed, false);
     hide();
-    if (r->fd < 0) return 0;
-    P.core = pw_context_connect_fd(P.ctx, r->fd, NULL, 0);
+    if (fd < 0) return;
+    P.core = pw_context_connect_fd(P.ctx, fd, NULL, 0);
     if (P.core) P.stream = pw_stream_new(P.core, "vein-screen", pw_properties_new(PW_KEY_MEDIA_TYPE, "Video", PW_KEY_MEDIA_CATEGORY, "Capture", PW_KEY_MEDIA_ROLE, "Screen", NULL));
     static struct spa_hook hook;
     uint8_t buf[1024];
@@ -256,16 +254,23 @@ static int cast(struct spa_loop *l, bool async, uint32_t seq, const void *data, 
         SPA_FORMAT_VIDEO_format, SPA_POD_CHOICE_ENUM_Id(3, SPA_VIDEO_FORMAT_BGRx, SPA_VIDEO_FORMAT_BGRx, SPA_VIDEO_FORMAT_BGRA), SPA_FORMAT_VIDEO_size,
         SPA_POD_CHOICE_RANGE_Rectangle(&SPA_RECTANGLE(1920, 1080), &SPA_RECTANGLE(1, 1), &SPA_RECTANGLE(SERVER_MAX_DIM, SERVER_MAX_DIM)), SPA_FORMAT_VIDEO_framerate,
         SPA_POD_CHOICE_RANGE_Fraction(&SPA_FRACTION(60, 1), &SPA_FRACTION(0, 1), &SPA_FRACTION(240, 1)));
-    if (!P.stream) return server_say("no picture: PipeWire does not answer"), 0;
+    if (!P.stream) goto fail;
     spa_zero(hook);
     pw_stream_add_listener(P.stream, &hook, &stream_events, NULL);
-    if (pw_stream_connect(P.stream, PW_DIRECTION_INPUT, r->node, PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS, &f, 1) < 0) server_say("no picture: PipeWire does not answer");
-    return 0;
+    if (pw_stream_connect(P.stream, PW_DIRECTION_INPUT, P.node, PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS, &f, 1) >= 0) return;
+fail:
+    server_say("no picture: PipeWire does not answer");
+    atomic_store(&P.failed, true);
+    wake();
 }
 
 static void pictures(int fd) {
-    Remote r = {fd, P.node};
-    pw_loop_invoke(pw_thread_loop_get_loop(P.loop), cast, 0, &r, sizeof r, false, NULL);
+    // Release the old screen before re-opening access. A blocking loop
+    // invocation without this lock can leave the bus thread holding it,
+    // so the next client connects but never receives a picture.
+    pw_thread_loop_lock(P.loop);
+    cast(fd);
+    pw_thread_loop_unlock(P.loop);
 }
 
 // ---------------------------------------------------------------------------
@@ -369,14 +374,14 @@ static uint32_t ask(sd_bus_message *m, char *why, size_t why_len) {
     }
     snprintf(P.waiting, sizeof P.waiting, "%s", path);
     P.answered = false;
-    while (!P.answered) {
+    while (!P.answered && !P.closed) {
         if ((r = sd_bus_process(P.bus, NULL)) < 0) {
             server_say("the desktop closed the connection");
             exit(1);
         }
         if (!r) sd_bus_wait(P.bus, UINT64_MAX);
     }
-    answer = P.answer;
+    answer = P.closed ? 1 : P.answer;
     snprintf(why, why_len, answer == 1 ? "it was not allowed" : "the desktop refused");
 out:
     P.waiting[0] = 0;
@@ -488,17 +493,26 @@ static void shut(void) {
 #endif
     if (P.casting) pictures(-1), P.casting = false;
     atomic_store(&P.first_w, 0);
+    atomic_store(&P.now_w, 0);
+    free(P.mine.data);
+    P.mine = (Clip){0};
     if (*P.session && !P.closed) sd_bus_call_method(P.bus, DESKTOP, P.session, "org.freedesktop.portal.Session", "Close", NULL, NULL, NULL);
-    P.session[0] = 0, P.closed = false, P.clip_ok = false;
+    P.session[0] = 0, P.closed = P.clip_ok = P.moved = P.fine = false;
     memset(P.held, 0, sizeof P.held), memset(P.button, 0, sizeof P.button);
 }
 
 static void open_session(void) {
+    // A delayed Closed signal from the previous session must not stop a
+    // freshly restored display with the same session path.
+    static uint32_t count;
+    char handle[32];
+    snprintf(handle, sizeof handle, "vein%u", ++count);
+    if (P.state != OPEN) portal_status("waiting-permission");
     char why[256];
     uint32_t no;
     P.closed = P.complained = false;
     sd_bus_message *m = call_new(REMOTE, "CreateSession", NULL, false, true);
-    if (m) sd_bus_message_append(m, "{sv}", "session_handle_token", "s", "vein");
+    if (m) sd_bus_message_append(m, "{sv}", "session_handle_token", "s", handle);
     if ((no = ask(m, why, sizeof why))) goto fail;
     m = call_new(REMOTE, "SelectDevices", NULL, true, true);
     if (m) sd_bus_message_append(m, "{sv}{sv}", "types", "u", 3u, "persist_mode", "u", 2u);
@@ -524,14 +538,18 @@ static void open_session(void) {
     if ((P.devices & 3) != 3) server_say("the desktop does not allow %s", P.devices & 1 ? "the mouse" : P.devices & 2 ? "the keyboard" : "the mouse and keyboard");
     if (!P.clip_ok) server_say("this desktop does not share its clipboard");
     P.state = OPEN;
+    portal_status((P.devices & 3) == 3 ? "ready" : "limited-input");
 #ifdef HAVE_EI
     sd_bus_message *back = NULL;
     int fd = -1;
     m = call_new(REMOTE, "ConnectToEIS", NULL, true, false);
     if (m && sd_bus_message_close_container(m) >= 0 && sd_bus_call(P.bus, m, 0, NULL, &back) >= 0 && sd_bus_message_read(back, "h", &fd) >= 0 && (fd = fcntl(fd, F_DUPFD_CLOEXEC, 3)) >= 0) {
         P.ei = ei_new_sender(NULL);
-        if (P.ei) ei_configure_name(P.ei, "Vein");
-        if (P.ei && ei_setup_backend_fd(P.ei, fd)) ei_unref(P.ei), P.ei = NULL;
+        if (!P.ei) close(fd);
+        else {
+            ei_configure_name(P.ei, "Vein");
+            if (ei_setup_backend_fd(P.ei, fd)) ei_shut();
+        }
     }
     sd_bus_message_unref(back);
     sd_bus_message_unref(m);
@@ -542,11 +560,14 @@ fail:
     shut();
     if (screen_locked()) {
         P.state = LOCKED, P.retry_at = now_us() + 2000000;
+        portal_status("locked");
         return;
     }
-    // Asking again and again would be a nuisance to the person at the desk. The next client asks once more.
+    // After a refusal only the person at the desk should trigger a new prompt.
+    if (no == 1) P.token[0] = 0, unlink(P.token_path);
     server_say("this desktop is not shared: %s", why);
-    P.state = no == 1 ? STOPPED : SHUT, P.retry_at = UINT64_MAX;
+    P.state = STOPPED, P.retry_at = UINT64_MAX;
+    portal_status(no == 1 ? "permission-denied" : "portal-unavailable");
 }
 
 // Keeps the screen on while somebody watches.
@@ -572,7 +593,10 @@ static void open_pictures(void) {
     P.casting = true;
     if (m && sd_bus_message_close_container(m) >= 0 && sd_bus_call(P.bus, m, 0, &e, &back) >= 0 && sd_bus_message_read(back, "h", &fd) >= 0) fd = fcntl(fd, F_DUPFD_CLOEXEC, 3);
     if (fd >= 0) pictures(fd);
-    else server_say("no picture: %s", e.message ? e.message : "the desktop gave none");
+    else {
+        server_say("no picture: %s", e.message ? e.message : "the desktop gave none");
+        atomic_store(&P.failed, true);
+    }
     sd_bus_error_free(&e);
     sd_bus_message_unref(back);
     sd_bus_message_unref(m);
@@ -654,6 +678,7 @@ static void wheel(uint32_t axis, int32_t v) {
 
 static void feed(const WireEvent *e) {
     enum { WHEEL = 8, HWHEEL = 6, WHEEL_FINE = 11, HWHEEL_FINE = 12 };
+    if ((e->dev == DEV_KEYBOARD && !(P.devices & 1)) || (e->dev == DEV_TABLET && !(P.devices & 2))) return;
     if (e->type == 0) {
         if (P.moved) point();
     } else if (e->type == 1 && (e->value == 0 || e->value == 1)) {
@@ -675,12 +700,17 @@ static void feed(const WireEvent *e) {
 static void portal_input(const WireEvent *e) {
     pthread_mutex_lock(&P.mu);
     if (P.tail - P.head < QUEUE) P.queue[P.tail++ % QUEUE] = *e;
+    else if (e->type == 1 && !e->value) P.head = P.tail, P.let_go = true;
     pthread_mutex_unlock(&P.mu);
     if (!e->type) wake();
 }
 
 static void portal_release(void) {
     pthread_mutex_lock(&P.mu);
+    // Drop pending input from the previous controller. Its keys must come
+    // up before processing the first key from the new controller.
+    P.head = P.tail;
+    if (P.has_clip) free(P.clip.data), P.has_clip = false;
     P.let_go = true;
     pthread_mutex_unlock(&P.mu);
     wake();
@@ -703,7 +733,8 @@ static int on_owner(sd_bus_message *m, void *arg, sd_bus_error *err) {
     const char *session, *k, *s;
     int ours = 0, best = 9;
     bool png = false, keep = false;
-    if (sd_bus_message_read(m, "o", &session) < 0 || strcmp(session, P.session) || !atomic_load(&P.on)) return 0;
+    uint32_t controller = server_clip_session();
+    if (sd_bus_message_read(m, "o", &session) < 0 || strcmp(session, P.session) || !controller || !P.clip_ok) return 0;
     if (sd_bus_message_enter_container(m, 'a', "{sv}") < 0) return 0;
     while (sd_bus_message_enter_container(m, 'e', "sv") > 0) {
         if (sd_bus_message_read(m, "s", &k) < 0) return 0;
@@ -732,7 +763,7 @@ static int on_owner(sd_bus_message *m, void *arg, sd_bus_error *err) {
     int fd;
     if (sd_bus_call_method(P.bus, DESKTOP, PATH, CLIPBOARD, "SelectionRead", NULL, &back, "os", P.session, best < 3 ? text[best] : "image/png") >= 0 && sd_bus_message_read(back, "h", &fd) >= 0 &&
         (fd = fcntl(fd, F_DUPFD_CLOEXEC, 3)) >= 0)
-        pipe_read(fd, best < 3 ? CLIP_TEXT : CLIP_PNG);
+        pipe_read(fd, best < 3 ? CLIP_TEXT : CLIP_PNG, controller);
     sd_bus_message_unref(back);
     return 0;
 }
@@ -754,9 +785,9 @@ static int on_transfer(sd_bus_message *m, void *arg, sd_bus_error *err) {
 }
 
 static void put_clip(Clip c) {
+    if (!P.clip_ok || P.state != OPEN) return free(c.data);
     free(P.mine.data);
     P.mine = c;
-    if (!P.clip_ok || P.state != OPEN) return;
     sd_bus_message *m = call_new(CLIPBOARD, "SetSelection", NULL, true, false);
     if (!m) return;
     sd_bus_message_open_container(m, 'e', "sv");
@@ -783,29 +814,31 @@ static void portal_clip(uint32_t kind, uint8_t *data, uint32_t len) {
 // What other threads left for this one.
 static void collect(void) {
     for (;;) {
-        WireEvent e;
+        WireEvent e = {0};
         pthread_mutex_lock(&P.mu);
+        bool let_go = P.let_go;
+        P.let_go = false;
         bool some = P.head != P.tail;
         if (some) e = P.queue[P.head++ % QUEUE];
         pthread_mutex_unlock(&P.mu);
+        if (let_go) {
+            P.moved = P.fine = false;
+            for (uint16_t k = 0; k < 256; k++)
+                if (P.held[k]) press(k, false);
+            for (int b = 0; b < 5; b++)
+                if (P.button[b]) button(b, false);
+        }
         if (!some) break;
         if (P.state == OPEN) feed(&e);
     }
     pthread_mutex_lock(&P.mu);
-    bool let_go = P.let_go, has = P.has_clip;
+    bool has = P.has_clip;
     Clip c = P.clip;
     typeof(P.done[0]) done[DONE_MAX];
     uint32_t n = P.done_n;
     memcpy(done, P.done, n * sizeof *done);
-    P.let_go = P.has_clip = false, P.done_n = 0;
+    P.has_clip = false, P.done_n = 0;
     pthread_mutex_unlock(&P.mu);
-    if (let_go) {
-        for (uint16_t k = 0; k < 256; k++)
-            if (P.held[k]) press(k, false);
-        for (int b = 0; b < 5; b++)
-            if (P.button[b]) button(b, false);
-        P.fine = false;
-    }
     if (has) put_clip(c);
     for (uint32_t i = 0; i < n && P.state == OPEN; i++) {
         sd_bus_message *m = NULL;
@@ -826,31 +859,44 @@ static void *run(void *arg) {
         if (on != was) {
             was = on;
             stay_awake(on);
-            // Somebody is there with the key. Ask again, even after a refusal, but not after a stop on purpose.
-            if (on && P.state == SHUT) P.retry_at = now;
             if (!on && P.casting) pictures(-1), P.casting = false;
         }
         if (P.closed) {
             // The desktop does this when it locks. Else the person at the desk pressed stop, and that must hold.
+            portal_status("stopped");
             shut();
             usleep(1000000);
             bool locked = screen_locked();
             P.state = locked ? LOCKED : STOPPED, P.retry_at = locked ? now_us() + 2000000 : UINT64_MAX;
+            if (locked) portal_status("locked");
+            else P.token[0] = 0, unlink(P.token_path);
             server_say(locked ? "this desktop is locked, and shows nothing until it is unlocked" : "sharing was stopped at the desktop. Start vein-server again to share");
         }
-        if ((P.state == LOCKED || P.state == SHUT) && now >= P.retry_at) {
-            if (P.state == LOCKED && screen_locked()) P.retry_at = now + 2000000;
+        if (P.state == LOCKED && now >= P.retry_at) {
+            if (screen_locked()) P.retry_at = now + 2000000;
             else open_session();
         }
         if (P.state == OPEN && on && !P.casting) open_pictures();
+        if (P.state == OPEN && P.casting && atomic_load(&P.failed)) {
+            portal_status("portal-unavailable");
+            shut();
+            P.state = STOPPED;
+            continue;
+        }
         if (P.state == OPEN && P.casting && atomic_load(&P.lost)) {
             // Give the desktop time to finish, or to go on by itself.
             if (!lost_at) lost_at = now;
             if (now - lost_at >= 700000) {
                 lost_at = 0, atomic_store(&P.lost, false);
+                // The portal may prompt again, even with a restore token.
+                // Suspend media, input, clipboard and new connections first.
+                portal_status(*P.token ? "restoring" : "stopped");
                 shut();
                 if (*P.token) open_session();
-                else P.state = SHUT, P.retry_at = UINT64_MAX, server_say("the desktop ended the picture");
+                else {
+                    P.state = STOPPED;
+                    server_say("the desktop ended the picture");
+                }
                 continue;
             }
         } else lost_at = 0;
@@ -865,7 +911,7 @@ static void *run(void *arg) {
             exit(1);
         }
         if (r > 0) continue;
-        if (P.state == LOCKED || P.state == SHUT) next = P.retry_at;
+        if (P.state == LOCKED) next = P.retry_at;
         if (lost_at) next = lost_at + 700000;
         uint64_t bus;
         if (sd_bus_get_timeout(P.bus, &bus) >= 0 && bus < next) next = bus;

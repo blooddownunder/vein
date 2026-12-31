@@ -10,14 +10,14 @@ tmp=$(mktemp -d "$out/source.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 src=$tmp/$name
 mkdir -p "$src"/{NanoKVM,blood,vein}
-git archive "$(git write-tree)" LICENSE VEIN.md server ':!server/dl_lib' web scripts/vein-\* \
+git archive "$(git write-tree)" LICENSE VEIN.md VEIN_VERSION server ':!server/dl_lib' web scripts/vein-\* \
     support/sg2002/{additional,build,kvm_vision_test,vein} | tar -xf - -C "$src/NanoKVM"
 git -C "$BLOOD_SRC" archive "$(git -C "$BLOOD_SRC" write-tree)" \
     LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt compiler std pkg/binfmt \
     | tar -xf - -C "$src/blood"
 (
     cd "$VEIN_SRC"
-    cp --parents LICENSE THIRD-PARTY-NOTICES.md build.sh servers/nanokvm/{README.md,LICENSE-NanoKVM,build.sh,install.sh,patches/*.patch} \
+    cp --parents VERSION LICENSE THIRD-PARTY-NOTICES.md build.sh servers/nanokvm/{README.md,LICENSE-NanoKVM,build.sh,install.sh,patches/*.patch} \
         libs/embedded/*.{blood,c,h} libs/common/*.{h,c} libs/client/*.{h,c} libs/codec/*.blood tests/shim/*/*.h "$src/vein/"
     cd servers/nanokvm
     cp --parents scripts/vein-*.{sh,c,cpp} server/*.go server/{common,router,service/vein}/*.go \

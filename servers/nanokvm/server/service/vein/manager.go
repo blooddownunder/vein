@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"slices"
 	"sync"
 
 	"NanoKVM-Server/authn"
@@ -27,7 +28,6 @@ type Manager struct {
 }
 
 type listener struct {
-	pairing Pairing
 	conn    *net.UDPConn
 	changes chan replacement
 	done    chan struct{}
@@ -37,15 +37,15 @@ var errListener = errors.New("Vein UDP listener unavailable")
 
 func NewManager(path string, store *authn.Store, addr string, platform func(Pairing) Platform) *Manager {
 	m := &Manager{path: path, store: store, addr: addr, platform: platform, revision: rand.Text()}
-	p, key, err := Load(path)
+	devices, err := loadDevices(path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 	case err != nil:
 		log.Printf("Vein disabled: %v", err)
-	case !p.Authorized(path, store):
+	case !slices.ContainsFunc(devices, func(p Pairing) bool { return p.permitted(store) }):
 		log.Print("Vein pairing expired; pair again")
 	default:
-		if err := m.activate(p, key, false); err != nil {
+		if err := m.activate(nil); err != nil {
 			log.Printf("Vein disabled: %v", err)
 		}
 	}
@@ -66,25 +66,16 @@ func (m *Manager) running() bool {
 
 // Called with mu held or during construction. Bind before committing the
 // first key so a busy port never yields an unusable invitation.
-func (m *Manager) activate(p Pairing, key [32]byte, persist bool) error {
-	platform := m.platform(p)
-	platform.Authorized = func() bool { return p.Authorized(m.path, m.store) }
-	if !p.Control {
-		platform.OpenInput = nil
-	}
+func (m *Manager) activate(p *Pairing) error {
 	if m.running() {
-		if err := p.save(m.path, m.store); err != nil {
-			return err
+		if p != nil {
+			if err := p.save(m.path, m.store); err != nil {
+				return err
+			}
+			p = nil
 		}
-		change := replacement{key, platform, make(chan struct{})}
-		select {
-		case m.live.changes <- change:
-			<-change.applied
-			m.live.pairing = p
+		if m.refresh() {
 			return nil
-		case <-m.live.done:
-			// A read error raced the save. Reopen using the committed key.
-			persist = false
 		}
 	}
 	addr, err := net.ResolveUDPAddr("udp", m.addr)
@@ -95,22 +86,38 @@ func (m *Manager) activate(p Pairing, key [32]byte, persist bool) error {
 	if err != nil {
 		return errListener
 	}
-	if persist {
+	if p != nil {
 		if err := p.save(m.path, m.store); err != nil {
 			conn.Close()
 			return err
 		}
 	}
-	l := &listener{p, conn, make(chan replacement), make(chan struct{})}
+	l := &listener{conn, make(chan replacement), make(chan struct{})}
 	m.live = l
 	go func() {
 		defer close(l.done)
-		if err := serve(conn, key, platform, l.changes); !errors.Is(err, net.ErrClosed) {
+		if err := serveMany(conn, m, [32]byte{}, Platform{}, l.changes); !errors.Is(err, net.ErrClosed) {
 			log.Printf("Vein: %v", err)
 		}
 	}()
 	log.Printf("Vein listening on %s (UDP)", conn.LocalAddr())
 	return nil
+}
+
+// Wait for the session owner to release any revoked console before replying
+// to the administrator. No account or device-file lock is held here.
+func (m *Manager) refresh() bool {
+	if !m.running() {
+		return false
+	}
+	change := replacement{applied: make(chan struct{})}
+	select {
+	case m.live.changes <- change:
+		<-change.applied
+		return true
+	case <-m.live.done:
+		return false
+	}
 }
 
 func (m *Manager) stop() {

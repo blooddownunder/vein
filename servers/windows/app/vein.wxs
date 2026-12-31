@@ -20,6 +20,7 @@
           <Component Id="Server" Guid="0B0C7C52-6E0E-4C55-8F0C-6A0E8D1F9A01" Win64="yes"><File Id="Server" Name="vein-server.exe" Source="vein-server.exe" KeyPath="yes"/></Component>
           <Component Id="Core" Guid="0B0C7C52-6E0E-4C55-8F0C-6A0E8D1F9A02" Win64="yes"><File Id="Core" Name="vein_core.dll" Source="vein_core.dll" KeyPath="yes"/></Component>
           <Component Id="Window" Guid="0B0C7C52-6E0E-4C55-8F0C-6A0E8D1F9A03" Win64="yes"><File Id="Window" Name="Vein.exe" Source="Vein.exe" KeyPath="yes"/></Component>
+          <Component Id="Viewer" Guid="0B0C7C52-6E0E-4C55-8F0C-6A0E8D1F9A07" Win64="yes"><File Id="Viewer" Name="VeinViewer.exe" Source="VeinViewer.exe" KeyPath="yes"/></Component>
           <Component Id="Licence" Guid="0B0C7C52-6E0E-4C55-8F0C-6A0E8D1F9A04" Win64="yes"><File Id="Licence" Name="LICENSE.txt" Source="LICENSE.txt" KeyPath="yes"/><File Id="Notices" Name="THIRD-PARTY-NOTICES.txt" Source="THIRD-PARTY-NOTICES.txt"/></Component>
           <Component Id="SignIn" Guid="0B0C7C52-6E0E-4C55-8F0C-6A0E8D1F9A05" Win64="yes">
             <RegistryValue Root="HKLM" Key="SOFTWARE\Microsoft\Windows\CurrentVersion\Run" Name="Vein" Type="string" Value="&quot;[VEINDIR]Vein.exe&quot; --tray" KeyPath="yes"/>
@@ -29,12 +30,13 @@
       <Directory Id="ProgramMenuFolder">
         <Component Id="Menu" Guid="0B0C7C52-6E0E-4C55-8F0C-6A0E8D1F9A06" Win64="yes">
           <Shortcut Id="Menu" Name="Vein" Description="Share this PC with your phone and other computers" Target="[VEINDIR]Vein.exe" WorkingDirectory="VEINDIR"/>
+          <Shortcut Id="ViewerMenu" Name="Vein Remote" Description="Connect to another computer in your browser" Target="[VEINDIR]VeinViewer.exe" WorkingDirectory="VEINDIR" Icon="vein.ico"/>
           <RegistryValue Root="HKLM" Key="SOFTWARE\Vein" Name="Menu" Type="integer" Value="1" KeyPath="yes"/>
         </Component>
       </Directory>
     </Directory>
     <Feature Id="Vein" Title="Vein" Level="1">
-      <ComponentRef Id="Server"/><ComponentRef Id="Core"/><ComponentRef Id="Window"/><ComponentRef Id="Licence"/><ComponentRef Id="SignIn"/><ComponentRef Id="Menu"/>
+      <ComponentRef Id="Server"/><ComponentRef Id="Core"/><ComponentRef Id="Window"/><ComponentRef Id="Viewer"/><ComponentRef Id="Licence"/><ComponentRef Id="SignIn"/><ComponentRef Id="Menu"/>
     </Feature>
 
     <!-- What runs, and when: tools/msi.sh -->

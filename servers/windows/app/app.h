@@ -36,6 +36,6 @@ void fonts_make(Fonts *f, UINT dpi);
 HWND window_make(HINSTANCE me, const wchar_t *cls, const wchar_t *title, WNDPROC proc, int w, int h);
 void window_size(HWND w, int cw, int ch);
 LRESULT button_paint(const NMCUSTOMDRAW *d, const Fonts *f, Look look, bool on);
-int port_of(void);
-// The addresses that others can use, best first, one per line.
-int addresses(wchar_t *out, size_t cap, wchar_t *best, size_t best_cap);
+// Reachable addresses, preferred first. IPv6 literals already have brackets.
+typedef wchar_t Address[64];
+int addresses(Address *out, int cap);

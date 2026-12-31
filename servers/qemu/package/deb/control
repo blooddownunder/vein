@@ -1,0 +1,18 @@
+Package: vein
+Version: @VERSION@
+Architecture: amd64
+Maintainer: Upcastr <hello@blooddownunder.dev>
+Homepage: https://blooddownunder.dev/vein/
+Section: admin
+Priority: optional
+Installed-Size: @SIZE@
+Depends: libc6 (>= 2.36), libssl3 | libssl3t64, python3 (>= 3.9), systemd (>= 250)
+Recommends: libva-drm2
+Suggests: avahi-utils
+Enhances: qemu-server, libvirt-daemon-system
+Description: fast remote display for QEMU virtual machines
+ Vein gives a VM on this host a display, keyboard, mouse and sound that you
+ use from the Vein app on another computer or phone. It works with Proxmox VE
+ and with libvirt, and needs no change to QEMU.
+ .
+ Start with: vein setup VM

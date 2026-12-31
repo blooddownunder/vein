@@ -9,7 +9,7 @@ $v='0.0.27'
 $u="https://github.com/anomalyco/blood/releases/download/v$v"
 curl.exe -sSfL -o blood.zip "$u/blood-$v-windows-x86_64.zip"; curl.exe -sSfL -o SUMS.txt "$u/SHA256SUMS.txt"
 $want = ((Select-String 'windows-x86_64.zip' SUMS.txt).Line -split '\s+')[0]; $got=(Get-FileHash blood.zip -Algorithm SHA256).Hash.ToLower()
-"blood checksum ok: " + ($want -eq $got); if ($want -ne $got) { throw 'checksum' }
+"blood checksum ok: " + ($want -eq $got); if ($want -ne $got -or $got -ne '38552892462cdf22eb3e1cf50a91ad9946105e298c2b87b2864ae0acc6eb0051') { throw 'checksum' }
 Expand-Archive -Force blood.zip C:\dev\blood
 Get-ChildItem C:\dev\blood -Recurse -Depth 2 | select -First 20 -Expand FullName
 Get-ChildItem C:\dev\vs\VC\Tools\Llvm\x64\bin -Filter *l*.exe -ea 0 | ? Name -match '^(clang|lld-link|clang-cl)\.exe$' | select -Expand FullName

@@ -87,7 +87,12 @@ int main(int argc, char **argv) {
         int x = 0, y = 0;
         unsigned rgb = 0;
         if (!strcmp(line, "wait")) pump(atof(a));
-        else if (!strcmp(line, "move")) sscanf(a, "%d %d", &x, &y), vein_pointer(c, (x * 32767 + (int)w / 2) / ((int)w - 1), (y * 32767 + (int)h / 2) / ((int)h - 1)), pump(0.05);
+        else if (!strcmp(line, "move")) {
+            if (sscanf(a, "%d %d", &x, &y) != 2 || (unsigned)x >= w || (unsigned)y >= h || !vein_has_picture(c))
+                return puts("no picture at move coordinates"), 1;
+            vein_pointer(c, w > 1 ? (x * 32767 + (int)w / 2) / ((int)w - 1) : 0, h > 1 ? (y * 32767 + (int)h / 2) / ((int)h - 1) : 0);
+            pump(0.05);
+        }
         else if (!strcmp(line, "press") || !strcmp(line, "release")) vein_button(c, (uint16_t)(0x110 + atoi(a)), *line == 'p'), pump(0.05);
         else if (!strcmp(line, "click")) vein_button(c, (uint16_t)(0x110 + atoi(a)), true), pump(0.05), vein_button(c, (uint16_t)(0x110 + atoi(a)), false), pump(0.1);
         else if (!strcmp(line, "wheel")) vein_wheel(c, 0, atoi(a)), pump(0.05);
@@ -128,10 +133,12 @@ int main(int argc, char **argv) {
             sound_to = strdup(a);
             pthread_create(&t, NULL, listen_in, NULL);
         } else if (!strcmp(line, "expect")) {
-            sscanf(a, "%d %d %x", &x, &y, &rgb);
+            if (sscanf(a, "%d %d %x", &x, &y, &rgb) != 3 || (unsigned)x >= w || (unsigned)y >= h || !vein_has_picture(c))
+                return puts("no picture at expected coordinates"), 1;
             const uint8_t *p = fb + ((size_t)y * w + (size_t)x) * 4;
             unsigned is = (unsigned)(p[2] << 16 | p[1] << 8 | p[0]);
             printf("%s: %d,%d is %06x\n", is == rgb ? "ok" : "WRONG", x, y, is);
+            if (is != rgb) return 1;
         } else if (!strcmp(line, "cursor")) {
             // Draws the pointer in letters.
             static uint8_t px[64 * 64 * 4];

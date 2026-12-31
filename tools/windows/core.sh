@@ -8,7 +8,7 @@ if [ "${1:-}" = setup ]; then
     python3 tools/windows/run.py 'C:\dev\setup.ps1'
 fi
 t=$(mktemp -d); trap 'rm -r "$t"' EXIT
-tar -czf "$t/stage.tgz" --exclude=.blood libs/codec tests/bench/codec_bench.c
+tar -czf "$t/stage.tgz" --exclude=.blood libs/codec tests/bench/codec_bench.c tools/windows/codec.ps1 tools/windows/static-clang.c
 python3 tools/windows/put.py "$t/stage.tgz" 'C:\dev\vein\stage.tgz'
 python3 tools/windows/put.py tools/windows/build-core.ps1 'C:\dev\vein\build-core.ps1'
 python3 tools/windows/run.py 'Stop-Service Vein -ea 0; C:\dev\vein\build-core.ps1; Start-Service Vein -ea 0'

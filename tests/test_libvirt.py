@@ -7,10 +7,37 @@ from pathlib import Path
 from unittest.mock import patch
 
 
-Libvirt = runpy.run_path(str(Path(__file__).resolve().parents[1] / "servers/qemu/package/vein"))["Libvirt"]
+commands = runpy.run_path(str(Path(__file__).resolve().parents[1] / "servers/qemu/package/vein"))
+Libvirt = commands["Libvirt"]
 
 
 class ConsoleTest(unittest.TestCase):
+    def test_custom_qemu_options(self):
+        qemu = "{" + commands["QEMU_NS"] + "}"
+        before = ["-drive", "file=/data/vein-backup.img,if=none", "-nodefaults", "-name", "vein-test"]
+        after = ["-chardev", "socket,id=other,path=/run/vein/test/custom.sock",
+                 "-device", '{"driver":"virtio-serial-pci","id":"vein-other"}']
+
+        def append(words):
+            for word in words:
+                ET.SubElement(line, qemu + "arg", value=word)
+
+        for hda in (True, False):
+            with self.subTest(hda=hda):
+                root = ET.Element("domain")
+                line = ET.SubElement(root, qemu + "commandline")
+                append(before)
+                env = ET.SubElement(line, qemu + "env", name="OWNER", value="vein-test")
+                original = ET.tostring(root)
+                self.assertFalse(Libvirt.strip(root))
+                self.assertEqual(ET.tostring(root), original)
+                append(commands["device_args"]("test", hda))
+                append(after)
+                self.assertTrue(Libvirt.strip(root))
+                self.assertEqual([a.get("value") for a in line.findall(qemu + "arg")], before + after)
+                self.assertIs(line.find(qemu + "env"), env)
+                self.assertFalse(Libvirt.strip(root))
+
     def check_console(self, graphics, backend, extra):
         xml = f"""<domain>
           <vcpu>2</vcpu><os firmware="efi"><type arch="x86_64">hvm</type></os>

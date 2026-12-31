@@ -41,13 +41,14 @@ type packet struct {
 
 type session struct {
 	*channel
+	*stream
 	conn                       *net.UDPConn
 	core                       *core
 	console                    Console
-	cancel                     context.CancelFunc
-	workers                    sync.WaitGroup
-	frames                     chan Frame
-	samples                    chan PCM
+	caps                       uint32
+	viewing                    bool
+	authorized                 func() bool
+	lastAccess                 time.Time
 	parts                      []byte
 	burst                      int
 	request                    chan struct{}
@@ -60,37 +61,117 @@ type session struct {
 	history                    [1024][]byte
 }
 
+// One hardware capture lease, independent per-device packetization, encryption,
+// acknowledgements and repair. Stop the audio pipe with its last subscriber.
+type stream struct {
+	frames               chan Frame
+	requestIDR           chan struct{}
+	samples              chan PCM
+	videoStop, audioStop context.CancelFunc
+	videoDone, audioDone sync.WaitGroup
+	viewers, listeners   int
+}
+
 func begin(conn *net.UDPConn, ch *channel, platform Platform, caps uint32) *session {
-	engine := newCore()
-	if engine == nil {
-		return nil
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	// Keep pulling from the hardware during IDR bursts, without building
-	// an unbounded backlog or reusing pictures after a key change.
-	s := &session{channel: ch, conn: conn, core: engine, cancel: cancel, start: time.Now(), floor: 1,
-		request: make(chan struct{}, 1), frames: make(chan Frame, 2), needKey: true}
-	if platform.OpenInput != nil {
-		s.console = platform.OpenInput()
-	}
-	s.workers.Go(func() {
-		platform.Capture(ctx, s.frames, s.request)
-	})
-	if caps&capAudio != 0 && platform.Audio != nil {
-		// Never reuse queued PCM across disconnects or pairing changes.
-		s.samples = make(chan PCM, 8)
-		s.workers.Go(func() { platform.Audio(ctx, s.samples) })
+	s := new(stream).join(conn, ch, platform, caps)
+	if s != nil {
+		s.openInput(platform)
 	}
 	return s
 }
 
+// Subscribe to capture before removing an outgoing controller, so even a
+// handover with no observers keeps the HDMI encoder and USB audio running.
+func (m *stream) join(conn *net.UDPConn, ch *channel, platform Platform, caps uint32) *session {
+	engine := newCore()
+	if engine == nil {
+		return nil
+	}
+	if m.viewers == 0 {
+		ctx, cancel := context.WithCancel(context.Background())
+		m.videoStop = cancel
+		m.frames, m.requestIDR = make(chan Frame, 2), make(chan struct{}, 1)
+		m.videoDone.Go(func() { platform.Capture(ctx, m.frames, m.requestIDR) })
+	}
+	m.viewers++
+	s := &session{channel: ch, stream: m, conn: conn, core: engine, start: time.Now(), floor: 1,
+		request: m.requestIDR, needKey: true, authorized: platform.Authorized, caps: caps,
+		viewing: platform.OpenInput == nil || caps&capView != 0}
+	if m.viewers > 1 {
+		s.requestKey()
+	}
+	if caps&capAudio != 0 && platform.Audio != nil {
+		if m.listeners == 0 {
+			ctx, cancel := context.WithCancel(context.Background())
+			m.audioStop = cancel
+			m.samples = make(chan PCM, 8)
+			m.audioDone.Go(func() { platform.Audio(ctx, m.samples) })
+		}
+		m.listeners++
+	} else {
+		s.caps &^= capAudio
+	}
+	return s
+}
+
+// The old console must have released any held keys before this runs.
+func (s *session) openInput(platform Platform) {
+	if !s.viewing {
+		s.console = platform.OpenInput()
+		s.viewing = s.console == nil
+	}
+}
+
 func (s *session) close() {
-	s.cancel()
 	if s.console != nil {
 		s.console.Close()
 	}
-	s.workers.Wait()
+	if s.caps&capAudio != 0 {
+		s.listeners--
+		if s.listeners == 0 {
+			s.audioStop()
+			s.audioDone.Wait()
+			s.samples = nil
+		}
+	}
+	s.viewers--
+	if s.viewers == 0 {
+		s.videoStop()
+		s.videoDone.Wait()
+		s.frames = nil
+	}
 	s.core.close()
+}
+
+var release = "dev"
+
+func accessBody(state uint32) []byte {
+	body := make([]byte, 20)
+	le.PutUint32(body, state)
+	copy(body[4:19], release)
+	return body
+}
+
+func (s *session) reportAccess() {
+	if s.caps&capAccess == 0 {
+		return
+	}
+	state := uint32(accessControl)
+	if s.viewing {
+		state = accessView
+	}
+	s.send(accessMessage, accessBody(state))
+	s.lastAccess = time.Now()
+}
+
+func dismiss(conn *net.UDPConn, ch *channel, caps, state uint32) {
+	if caps&capAccess == 0 || state == 0 {
+		return
+	}
+	b := ch.seal(make([]byte, 0, 64), accessMessage, 1, accessBody(state))
+	for i := 0; i < 3; i++ {
+		_, _ = conn.WriteToUDPAddrPort(b, ch.peer)
+	}
 }
 
 func (s *session) ms(now time.Time) uint32 { return uint32(now.Sub(s.start)/time.Millisecond) + 1 }
@@ -223,6 +304,16 @@ type replacement struct {
 }
 
 func serve(conn *net.UDPConn, psk [32]byte, platform Platform, changes <-chan replacement) error {
+	return serveMany(conn, nil, psk, platform, changes)
+}
+
+type handshake struct {
+	*channel
+	hello, welcome []byte
+	pair           Pairing
+}
+
+func serveMany(conn *net.UDPConn, manager *Manager, psk [32]byte, platform Platform, changes <-chan replacement) error {
 	defer conn.Close()
 	_ = conn.SetReadBuffer(512 << 10)
 	packets := make(chan packet, 64)
@@ -255,132 +346,244 @@ func serve(conn *net.UDPConn, psk [32]byte, platform Platform, changes <-chan re
 	defer audioIdle.Stop()
 	canSend := make(chan struct{})
 	close(canSend)
-	var pending *channel
-	var lastHello, lastWelcome []byte
-	var active *session
+	var pending [8]*handshake
+	var pendingSlot int
+	var source stream
+	active := make(map[uint32]*session)
+	var candidates []Pairing
+	var lastCheck, loaded time.Time
+	drop := func(s *session, reason uint32) {
+		dismiss(conn, s.channel, s.caps, reason)
+		delete(active, s.id)
+		s.close()
+		if source.listeners == 0 {
+			audioIdle.Stop()
+		}
+	}
 	defer func() {
-		if active != nil {
-			active.close()
+		for _, s := range active {
+			drop(s, 0)
 		}
 	}()
-	var lastCheck time.Time
+	lookup := func(b []byte, peer netip.AddrPort, now time.Time) *handshake {
+		if len(b) != 68 || b[1] != version {
+			return nil
+		}
+		if manager == nil {
+			ch, resp := accept(psk, peer, b, now)
+			if ch != nil && platform.Authorized() {
+				return &handshake{ch, bytes.Clone(b), resp, Pairing{}}
+			}
+			return nil
+		}
+		if now.Sub(loaded) >= 100*time.Millisecond {
+			candidates, _ = loadDevices(manager.path)
+			loaded = now
+		}
+		for _, p := range candidates {
+			key, _ := p.secret()
+			ch, resp := accept(key, peer, b, now)
+			if ch != nil && p.Authorized(manager.path, manager.store) {
+				return &handshake{ch, bytes.Clone(b), resp, p}
+			}
+		}
+		return nil
+	}
 	for {
-		var samples <-chan PCM
-		var next <-chan Frame
+		next := source.frames
 		var part <-chan struct{}
-		if active != nil {
-			samples = active.samples
-			// Give audio, input and ACKs a scheduling point between every
-			// pair of video datagrams, even during a large 1080p IDR.
-			if len(active.parts) > 0 {
-				part = canSend
-			} else {
-				next = active.frames
+		for _, s := range active {
+			if len(s.parts) > 0 {
+				next, part = nil, canSend
+				break
 			}
 		}
 		select {
 		case err := <-readError:
 			return err
 		case change := <-changes:
-			// Retain the bound socket, but never carry a pending handshake,
-			// held input or encoder lease across a key rotation.
-			if active != nil {
-				active.close()
-				active = nil
+			// Additions and individual revocations leave the other devices
+			// connected. A legacy single-key replacement invalidates all.
+			for _, s := range active {
+				if manager == nil || !s.authorized() {
+					drop(s, accessRevoked)
+				}
 			}
-			pending, lastHello, lastWelcome = nil, nil, nil
-			psk, platform = change.key, change.platform
+			loaded = time.Time{}
+			if manager == nil {
+				clear(pending[:])
+				psk, platform = change.key, change.platform
+			}
 			close(change.applied)
 		case p := <-packets:
 			now := time.Now()
 			b := p.data[:p.n]
 			switch b[0] {
 			case hello:
-				// A delayed welcome must still work if the app retried its hello.
-				if pending != nil && pending.peer == p.from && now.Sub(pending.heard) < 3*time.Second && bytes.Equal(b, lastHello) {
-					if platform.Authorized() {
-						_, _ = conn.WriteToUDPAddrPort(lastWelcome, p.from)
+				var match *handshake
+				for _, h := range pending {
+					if h != nil && h.peer == p.from && now.Sub(h.heard) < 3*time.Second && bytes.Equal(b, h.hello) {
+						match = h
+						break
 					}
-					continue
 				}
-				ch, resp := accept(psk, p.from, b, now)
-				if ch != nil && platform.Authorized() {
-					lastHello, lastWelcome = bytes.Clone(b), resp
-					pending = ch
-					_, _ = conn.WriteToUDPAddrPort(resp, p.from)
+				if match == nil {
+					match = lookup(b, p.from, now)
+					if match == nil {
+						continue
+					}
+					pending[pendingSlot] = match
+					pendingSlot = (pendingSlot + 1) % len(pending)
 				}
+				_, _ = conn.WriteToUDPAddrPort(match.welcome, p.from)
 			case ready:
-				body, ok := pending.open(b, p.from, now)
-				if !ok || len(body) != 4 || le.Uint32(body)&capVideo == 0 || !platform.Authorized() {
+				var match *handshake
+				var body []byte
+				for i, h := range pending {
+					if h == nil || now.Sub(h.heard) > 3*time.Second {
+						continue
+					}
+					if plain, ok := h.open(b, p.from, now); ok {
+						body, match, pending[i] = plain, h, nil
+						break
+					}
+				}
+				if match == nil || active[match.id] != nil || (len(body) != 4 && len(body) != 36) {
 					continue
 				}
-				if active != nil {
-					active.close()
+				caps := le.Uint32(body)
+				if caps&capVideo == 0 || (len(body) == 36 && caps&capAccess == 0) {
+					continue
 				}
-				audioIdle.Stop()
-				active = begin(conn, pending, platform, le.Uint32(body))
-				pending = nil
+				device := platform
+				if manager != nil {
+					paired, err := match.pair.use(manager.path, manager.store, body[4:])
+					loaded = time.Time{}
+					if err != nil {
+						dismiss(conn, match.channel, caps, accessRevoked)
+						continue
+					}
+					device = manager.platform(paired)
+					device.Authorized = func() bool { return paired.Authorized(manager.path, manager.store) }
+					if !paired.Control {
+						device.OpenInput = nil
+					}
+				} else if len(body) != 4 || !device.Authorized() {
+					continue
+				}
+				viewing := device.OpenInput == nil || caps&capView != 0
+				var controller *session
+				viewers := 0
+				for _, s := range active {
+					if s.viewing {
+						viewers++
+					} else {
+						controller = s
+					}
+				}
+				if viewing && viewers >= 3 {
+					dismiss(conn, match.channel, caps, accessFull)
+					continue
+				}
+				if !viewing && controller != nil {
+					legacyRetry := manager == nil && caps&capAccess == 0 && controller.caps&capAccess == 0 && controller.peer == p.from
+					if !legacyRetry && caps&(capAccess|capTake) != capAccess|capTake {
+						dismiss(conn, match.channel, caps, accessBusy)
+						continue
+					}
+				}
+				s := source.join(conn, match.channel, device, caps)
+				if s == nil {
+					dismiss(conn, match.channel, caps, accessFull)
+					continue
+				}
+				if !viewing && controller != nil {
+					drop(controller, accessMoved)
+				}
+				s.openInput(device)
+				if s.viewing && viewers >= 3 {
+					drop(s, accessFull)
+					continue
+				}
+				active[s.id] = s
+				s.reportAccess()
 			default:
-				if active == nil {
+				s := active[le.Uint32(b[4:])]
+				if s == nil {
 					continue
 				}
-				body, ok := active.open(b, p.from, now)
+				body, ok := s.open(b, p.from, now)
 				if !ok {
 					continue
 				}
-				if b[0] == bye || (b[0] == input && !platform.Authorized()) {
-					active.close()
-					active = nil
+				if b[0] == bye {
+					drop(s, 0)
 					continue
 				}
-				active.receive(b[0], body)
+				if b[0] == input && !s.authorized() {
+					drop(s, accessRevoked)
+					continue
+				}
+				s.receive(b[0], body)
 			}
 		case f := <-next:
-			active.frame(f)
+			for _, s := range active {
+				s.frame(f)
+			}
 		case <-part:
-			active.sendPart()
-		case pcm := <-samples:
-			active.sound(&pcm, false)
-			audioIdle.Reset(45 * time.Millisecond)
-		case <-audioIdle.C:
-			// Some hosts stop the USB endpoint instead of sending zeros.
-			if active != nil {
-				active.sound(&PCM{}, true)
-			}
-		case now := <-tick.C:
-			if pending != nil && now.Sub(pending.heard) > 3*time.Second {
-				pending = nil
-			}
-			if active == nil {
-				continue
-			}
-			if now.Sub(active.heard) > 3*time.Second {
-				active.close()
-				active = nil
-				continue
-			}
-			if now.Sub(lastCheck) >= 500*time.Millisecond {
-				lastCheck = now
-				if !platform.Authorized() {
-					active.close()
-					active = nil
-					continue
+			for _, s := range active {
+				if len(s.parts) > 0 {
+					s.sendPart()
 				}
 			}
-			if active.modeID != active.confirmed || now.Sub(active.lastSent) > time.Second {
-				if active.modeID != 0 {
-					active.send(mode, active.modeBody[:])
-				} else {
-					// Keep the app connected while HDMI wakes or H.264 is busy.
-					if reply := active.core.input(make([]byte, 8)); len(reply) >= 4 {
-						active.send(inputAck, reply[:4])
+		case pcm := <-source.samples:
+			for _, s := range active {
+				if s.caps&capAudio != 0 {
+					s.sound(&pcm, false)
+				}
+			}
+			audioIdle.Reset(45 * time.Millisecond)
+		case <-audioIdle.C:
+			for _, s := range active {
+				if s.caps&capAudio != 0 {
+					s.sound(&PCM{}, true)
+				}
+			}
+		case now := <-tick.C:
+			for i, h := range pending {
+				if h != nil && now.Sub(h.heard) > 3*time.Second {
+					pending[i] = nil
+				}
+			}
+			check := now.Sub(lastCheck) >= 500*time.Millisecond
+			if check {
+				lastCheck = now
+			}
+			for _, s := range active {
+				if now.Sub(s.heard) > 3*time.Second {
+					drop(s, 0)
+					continue
+				}
+				if check && !s.authorized() {
+					drop(s, accessRevoked)
+					continue
+				}
+				if now.Sub(s.lastAccess) > time.Second {
+					s.reportAccess()
+				}
+				if s.modeID != s.confirmed || now.Sub(s.lastSent) > time.Second {
+					if s.modeID != 0 {
+						s.send(mode, s.modeBody[:])
+					} else if reply := s.core.input(make([]byte, 8)); len(reply) >= 4 {
+						s.send(inputAck, reply[:4])
 					}
 				}
 			}
 		}
-		if active != nil && active.core.failed {
-			active.close()
-			active = nil
+		for _, s := range active {
+			if s.core.failed {
+				drop(s, 0)
+			}
 		}
 	}
 }

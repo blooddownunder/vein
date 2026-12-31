@@ -1,0 +1,26 @@
+[Unit]
+Description=Vein LAN discovery for VM %i
+# Avahi uses the system bus, which may refuse a transient DynamicUser.
+# Detach stops the socket but keeps the display process alive for QEMU.
+# Stop advertising in either case, without tying display uptime to Avahi.
+BindsTo=vein@%i.service vein@%i.socket
+After=vein@%i.service vein@%i.socket avahi-daemon.service
+RefuseManualStart=yes
+ConditionFileIsExecutable=/usr/bin/avahi-publish-service
+
+[Service]
+User=vein-discovery
+EnvironmentFile=/etc/vein/%i.conf
+ExecStart=/usr/lib/vein/veind --publish-only --port ${PORT} $OPTIONS
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=

@@ -106,6 +106,8 @@ reject install.sh upgrade
 busybox sh install.sh install
 echo test-pair > /etc/kvm/vein.json
 touch /etc/kvm/vein-audio
+mkdir -p /etc/avahi/services
+touch /etc/avahi/services/vein-remote.service
 echo upgrade >> NanoKVM-Server
 sha256sum NanoKVM-Server dl_lib/libkvm.so dl_lib/libkvm_mmf.so > SHA256SUMS
 touch /run/fail-next
@@ -118,6 +120,7 @@ busybox sh install.sh upgrade
 busybox sh "$backup/install.sh" rollback
 stock
 [ ! -e /etc/kvm/vein-audio ]
+[ ! -e /etc/avahi/services/vein-remote.service ]
 echo "Upgrade: failed startup recovery, pairing preservation and stock rollback passed"
 echo "BusyBox: preflight, install, rollback, automatic recovery and manual retry passed"
 TEST

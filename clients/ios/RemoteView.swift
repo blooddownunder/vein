@@ -22,6 +22,8 @@ final class RemoteView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     private var keyboardHeight: CGFloat = 0
     // Pointer, in guest pixels.
     private var pointer = CGPoint(x: -1, y: -1)
+    private var hostPosition = false
+    private var generation = 0
 
     private lazy var bar = KeyBar(session)
     private let noKeyboard = UIView()
@@ -71,7 +73,7 @@ final class RemoteView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         metal.contentsScale = s
         metal.drawableSize = CGSize(width: bounds.width * s, height: bounds.height * s)
         settle()
-        if zoom > 1 { follow() }
+        if zoom > 1 && !session.readOnly { follow() }
     }
 
     @objc private func resigning() { session.releaseAll(); dragging = false }
@@ -81,20 +83,37 @@ final class RemoteView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     private var cursorPixels = [UInt8](repeating: 0, count: 64 * 64 * 4)
 
     @objc private func tick(_ l: CADisplayLink) {
+        let wasShowing = session.hasPicture
         session.poll()
-        glide(l.targetTimestamp - l.timestamp)
-        guard let c = session.client, let renderer else { return }
+        if generation != session.activeGeneration {
+            generation = session.activeGeneration
+            renderer?.reset()
+            hostPosition = false
+            pointer = CGPoint(x: -1, y: -1)
+            wheelRest = .zero
+            fling = nil
+            dragging = false
+            tapEnded = -1
+        } else if wasShowing && !session.hasPicture {
+            renderer?.discardFrame()
+        }
+        guard generation != 0, let c = session.client else { return }
+        guard let renderer else { session.displayUnavailable(); return }
+        if session.hasPicture { glide(l.targetTimestamp - l.timestamp) }
+        else { dragging = false; fling = nil; tapEnded = -1 }
         wake(c, l.timestamp)
-        var f = VeinFrame()
-        if vein_frame_begin(c, &f) {
-            let old = renderer.size
-            renderer.upload(f)
-            vein_frame_end(c)
-            session.shown += 1
-            if !session.hasPicture { session.hasPicture = true }
+        let old = renderer.size
+        switch session.uploadFrame(at: l.timestamp, renderer.upload) {
+        case .unchanged: break
+        case .failed:
+            renderer.discardFrame()
+            return
+        case .uploaded:
             if renderer.size != old {
                 settle()
-                if pointer.x < 0 { pointer = CGPoint(x: renderer.size.width / 2, y: renderer.size.height / 2) }
+                if !session.readOnly && !CGRect(origin: .zero, size: guest).contains(pointer) {
+                    pointer = CGPoint(x: guest.width / 2, y: guest.height / 2)
+                }
             }
             dirty = true
         }
@@ -104,19 +123,27 @@ final class RemoteView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
             renderer.cursorVisible = on
             dirty = true
         }
+        if session.readOnly, vein_cursor_position(c, &hx, &hy) {
+            hostPosition = true
+            pointer = CGPoint(x: Int(hx), y: Int(hy))
+            dirty = true
+        }
         guard dirty, renderer.size.width > 0 else { return }
-        dirty = false
         let k = max(scale, 0.55) // keeps the pointer visible when the screen is small
         let p = CGPoint(x: origin.x + pointer.x * scale, y: origin.y + pointer.y * scale)
-        renderer.draw(metal, bounds: bounds.size,
-                      frame: CGRect(x: origin.x, y: origin.y, width: renderer.size.width * scale, height: renderer.size.height * scale),
-                      cursorFrame: CGRect(x: p.x - renderer.hot.x * k, y: p.y - renderer.hot.y * k, width: 64 * k, height: 64 * k))
+        let visible = !session.readOnly || (hostPosition && CGRect(origin: .zero, size: guest).contains(pointer))
+        if renderer.draw(metal, bounds: bounds.size,
+                         frame: CGRect(x: origin.x, y: origin.y, width: renderer.size.width * scale, height: renderer.size.height * scale),
+                         cursorFrame: visible ? CGRect(x: p.x - renderer.hot.x * k, y: p.y - renderer.hot.y * k, width: 64 * k, height: 64 * k) : .zero) {
+            dirty = false
+            session.picturePresented()
+        }
     }
 
     /// A guest whose display sleeps sends no picture. Moving the pointer wakes it.
     private var woke = 0.0
     private func wake(_ c: OpaquePointer, _ now: Double) {
-        guard session.phase == .connected, !session.hasPicture, now - woke > 0.5 else { return }
+        guard session.phase == .connected, !session.readOnly, session.shown == 0, now - woke > 0.5 else { return }
         woke = now
         vein_pointer(c, 16000, 16000)
         vein_pointer(c, 16400, 16400)
@@ -174,17 +201,17 @@ final class RemoteView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     // MARK: Pointer
 
     private func movePointer(to g: CGPoint, follow f: Bool) {
-        guard guest.width > 1, let c = session.client else { return }
+        guard session.canControl, guest.width > 1, guest.height > 1, let c = session.client else { return }
         pointer = CGPoint(x: min(max(g.x, 0), guest.width - 1), y: min(max(g.y, 0), guest.height - 1))
         vein_pointer(c, Int32(pointer.x * 32767 / (guest.width - 1)), Int32(pointer.y * 32767 / (guest.height - 1)))
         if f { follow() }
         dirty = true
     }
 
-    private func button(_ b: UInt16, _ down: Bool) { if let c = session.client { vein_button(c, b, down) } }
+    private func button(_ b: UInt16, _ down: Bool) { session.button(b, down) }
     private func click(_ b: UInt16) { button(b, true); button(b, false) }
     private func wheel(_ d: CGPoint) {
-        guard let c = session.client else { return }
+        guard session.canControl, let c = session.client else { return }
         // Fingers push the content, as everywhere on iOS. 40 points are one notch.
         wheelRest.x -= d.x * 3
         wheelRest.y += d.y * 3
@@ -231,6 +258,7 @@ final class RemoteView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     }
 
     @objc private func tapped(_ g: UITapGestureRecognizer) {
+        guard !session.readOnly else { return }
         if session.pointerMode == .touch { movePointer(to: guestPoint(g.location(in: self)), follow: false) }
         click([Self.left, Self.right, Self.middle][g.numberOfTouchesRequired - 1])
         if g.numberOfTouchesRequired == 1 { tapEnded = CACurrentMediaTime() } else { bump.impactOccurred(intensity: 0.6) }
@@ -240,6 +268,12 @@ final class RemoteView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     @objc private func moved(_ g: UIPanGestureRecognizer) {
         let d = g.translation(in: self)
         g.setTranslation(.zero, in: self)
+        if session.readOnly {
+            origin.x += d.x
+            origin.y += d.y
+            settle()
+            return
+        }
         switch g.state {
         case .began:
             if touchBegan - tapEnded < 0.3 {
@@ -287,6 +321,7 @@ final class RemoteView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     /// Hold, then move to drag. Hold and let go for a right click.
     private var pressAt = CGPoint.zero
     @objc private func pressed(_ g: UILongPressGestureRecognizer) {
+        guard !session.readOnly else { return }
         let p = g.location(in: self)
         switch g.state {
         case .began:
@@ -338,7 +373,7 @@ final class RemoteView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
                 twoMoved.x += d.x
                 twoMoved.y += d.y
                 guard hypot(twoMoved.x, twoMoved.y) > 12 else { return }
-                two = zoom > 1.01 && !session.twoFingerWheel ? .view : .wheel
+                two = session.readOnly || (zoom > 1.01 && !session.twoFingerWheel) ? .view : .wheel
             }
             if two == .view {
                 origin.x += d.x
@@ -402,7 +437,7 @@ final class RemoteView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         keyboardHeight = h
         if guest.width > 0 { zoom = max(1, was / fit) }
         settle()
-        if zoom > 1.01 { follow() }
+        if zoom > 1.01 && !session.readOnly { follow() }
     }
 
     var hasText: Bool { true }

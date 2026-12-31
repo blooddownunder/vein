@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Vein Remote
+Comment=Connect to another computer
+Type=Application
+Categories=Network;RemoteAccess;
+Exec=/usr/bin/vein-viewer
+Icon=preferences-desktop-remote-desktop
+Terminal=false

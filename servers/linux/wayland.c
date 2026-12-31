@@ -21,6 +21,7 @@
 #include "ext-image-capture-source-v1.h"
 #include "ext-image-copy-capture-v1.h"
 #include "virtual-keyboard-unstable-v1.h"
+#include "wlr-screencopy-unstable-v1.h"
 #include "wlr-virtual-pointer-unstable-v1.h"
 
 #define MAX_OUTPUTS 16
@@ -28,6 +29,7 @@
 
 typedef struct ext_image_copy_capture_session_v1 Capture;
 typedef struct ext_image_copy_capture_frame_v1 Frame;
+typedef struct zwlr_screencopy_frame_v1 Copy;
 
 typedef struct {
     struct wl_output *out;
@@ -51,10 +53,12 @@ typedef struct {
 typedef struct {
     Capture *cap;
     Frame *frame;
+    struct wl_output *fallback;
+    Copy *copy;
     Shm shm[2];
-    int back, count;
-    uint32_t w, h, new_w, new_h, format;
-    bool has_format, ready;
+    int back;
+    uint32_t w, h, new_w, new_h, format, stride;
+    bool has_format, ready, inverted;
     uint64_t retry_at;
 } Taker;
 
@@ -67,6 +71,7 @@ static struct {
     struct wl_pointer *ptr;
     struct ext_output_image_capture_source_manager_v1 *sources;
     struct ext_image_copy_capture_manager_v1 *captures;
+    struct zwlr_screencopy_manager_v1 *copies;
     struct ext_data_control_manager_v1 *data;
     struct zwlr_virtual_pointer_manager_v1 *pointers;
     struct zwp_virtual_keyboard_manager_v1 *keyboards;
@@ -123,15 +128,15 @@ static void shm_free(Shm *s) {
     *s = (Shm){0};
 }
 
-static bool shm_new(Shm *s, uint32_t w, uint32_t h, uint32_t format) {
-    size_t len = (size_t)w * h * 4;
+static bool shm_new(Shm *s, uint32_t w, uint32_t h, uint32_t format, uint32_t stride) {
+    size_t len = (size_t)stride * h;
     int fd = memfd_create("vein", MFD_CLOEXEC);
     if (fd < 0 || len > INT32_MAX || ftruncate(fd, (off_t)len)) return close(fd), false;
     s->px = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     if (s->px == MAP_FAILED) return s->px = NULL, close(fd), false;
     s->len = len;
     struct wl_shm_pool *p = wl_shm_create_pool(W.shm, fd, (int32_t)len);
-    s->buf = wl_shm_pool_create_buffer(p, 0, (int32_t)w, (int32_t)h, (int32_t)w * 4, format);
+    s->buf = wl_shm_pool_create_buffer(p, 0, (int32_t)w, (int32_t)h, (int32_t)stride, format);
     wl_shm_pool_destroy(p);
     close(fd);
     return true;
@@ -144,6 +149,7 @@ static void taker_close(Taker *t) {
         server_unlock();
     }
     if (t->frame) ext_image_copy_capture_frame_v1_destroy(t->frame);
+    if (t->copy) zwlr_screencopy_frame_v1_destroy(t->copy);
     if (t->cap) ext_image_copy_capture_session_v1_destroy(t->cap);
     for (int i = 0; i < 2; i++) shm_free(&t->shm[i]);
     *t = (Taker){0};
@@ -191,28 +197,12 @@ static void judge_pointer(const uint32_t *px, size_t n) {
     if (W.screen.cap) taker_close(&W.screen), open_taker();
 }
 
-static void frame_ready(void *d, Frame *f) {
-    Taker *t = d;
-    ext_image_copy_capture_frame_v1_destroy(f);
-    t->frame = NULL;
-    if (t == &W.image) {
-        uint32_t *px = malloc((size_t)t->w * t->h * 4);
-        if (!px) abort();
-        memcpy(px, t->shm[0].px, (size_t)t->w * t->h * 4);
-        judge_pointer(px, (size_t)t->w * t->h);
-        uint32_t hx = 0, hy = 0;
-        W.cur_w = t->w, W.cur_h = t->h;
-        cursor_fit(px, t->w, t->h, &hx, &hy, W.cur);
-        free(px);
-        show_pointer();
-        next_frame(t);
-        return;
-    }
+static void screen_ready(Taker *t) {
     bool whole = W.now.all || !W.now.n;
     atomic_store(&W.taken, false);
     server_lock();
     server_idle();
-    server_screen(t->shm[t->back].px, t->w, t->h, t->w * 4);
+    server_screen(t->shm[t->back].px, t->w, t->h, t->stride);
     if (whole) server_damage(0, 0, t->w, t->h);
     for (uint32_t i = 0; !whole && i < W.now.n; i++)
         if (W.now.r[i].x >= 0 && W.now.r[i].y >= 0 && W.now.r[i].w > 0 && W.now.r[i].h > 0)
@@ -225,6 +215,23 @@ static void frame_ready(void *d, Frame *f) {
     W.waiting = true, W.waited = now_us();
 }
 
+static void frame_ready(void *d, Frame *f) {
+    Taker *t = d;
+    ext_image_copy_capture_frame_v1_destroy(f);
+    t->frame = NULL;
+    if (t == &W.screen) return screen_ready(t);
+    uint32_t *px = malloc((size_t)t->w * t->h * 4);
+    if (!px) abort();
+    memcpy(px, t->shm[0].px, (size_t)t->w * t->h * 4);
+    judge_pointer(px, (size_t)t->w * t->h);
+    uint32_t hx = 0, hy = 0;
+    W.cur_w = t->w, W.cur_h = t->h;
+    cursor_fit(px, t->w, t->h, &hx, &hy, W.cur);
+    free(px);
+    show_pointer();
+    next_frame(t);
+}
+
 static void frame_failed(void *d, Frame *f, uint32_t why) {
     Taker *t = d;
     ext_image_copy_capture_frame_v1_destroy(f);
@@ -234,7 +241,91 @@ static void frame_failed(void *d, Frame *f, uint32_t why) {
 }
 static const struct ext_image_copy_capture_frame_v1_listener on_frame = {frame_transform, frame_damage, frame_time, frame_ready, frame_failed};
 
+static void buffers(Taker *t, uint32_t w, uint32_t h, uint32_t format, uint32_t stride) {
+    if (t == &W.screen) {
+        server_lock();
+        server_screen(NULL, 0, 0, 0);
+        server_unlock();
+        server_say("screen %ux%u", w, h);
+        W.last.all = true, W.waiting = false;
+    }
+    for (int i = 0; i < 2; i++) shm_free(&t->shm[i]);
+    t->w = w, t->h = h, t->stride = stride, t->format = format, t->back = 0;
+    for (int i = 0; i < (t == &W.screen ? 2 : 1); i++)
+        if (!shm_new(&t->shm[i], w, h, format, stride)) abort();
+}
+
+// Sway on Debian 13 and older wlroots compositors expose screencopy v2.
+// The first frame includes the whole screen, even if nothing is changing.
+static void copy_failed(void *d, Copy *f) {
+    Taker *t = d;
+    zwlr_screencopy_frame_v1_destroy(f);
+    t->copy = NULL;
+    t->ready = false;
+    t->retry_at = now_us() + 500000;
+}
+static void copy_buffer(void *d, Copy *f, uint32_t format, uint32_t w, uint32_t h, uint32_t stride) {
+    Taker *t = d;
+    if (!w || !h || w > SERVER_MAX_DIM || h > SERVER_MAX_DIM || stride < w * 4 || stride > 4 * SERVER_MAX_DIM ||
+        (format != WL_SHM_FORMAT_XRGB8888 && format != WL_SHM_FORMAT_ARGB8888 &&
+         format != WL_SHM_FORMAT_XBGR8888 && format != WL_SHM_FORMAT_ABGR8888)) {
+        server_say("unsupported screencopy size or colour format");
+        return copy_failed(d, f);
+    }
+    if (w != t->w || h != t->h || format != t->format || stride != t->stride) {
+        buffers(t, w, h, format, stride);
+        t->ready = false;
+    }
+    if (t->ready) zwlr_screencopy_frame_v1_copy_with_damage(f, t->shm[t->back].buf);
+    else zwlr_screencopy_frame_v1_copy(f, t->shm[t->back].buf);
+}
+static void copy_flags(void *d, Copy *f, uint32_t flags) {
+    (void)f;
+    ((Taker *)d)->inverted = flags & ZWLR_SCREENCOPY_FRAME_V1_FLAGS_Y_INVERT;
+}
+static void copy_damage(void *d, Copy *f, uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    (void)f;
+    frame_damage(d, NULL, (int32_t)x, (int32_t)y, (int32_t)w, (int32_t)h);
+}
+static void copy_ready(void *d, Copy *f, uint32_t a, uint32_t b, uint32_t c) {
+    (void)a, (void)b, (void)c;
+    Taker *t = d;
+    zwlr_screencopy_frame_v1_destroy(f);
+    t->copy = NULL;
+    t->ready = true;
+    uint8_t *px = t->shm[t->back].px;
+    if (t->inverted) {
+        uint8_t row[4 * SERVER_MAX_DIM];
+        for (uint32_t y = 0; y < t->h / 2; y++) {
+            uint8_t *top = px + y * t->stride, *bottom = px + (t->h - y - 1) * t->stride;
+            memcpy(row, top, t->stride);
+            memcpy(top, bottom, t->stride);
+            memcpy(bottom, row, t->stride);
+        }
+        W.now.all = true;
+    }
+    if (t->format == WL_SHM_FORMAT_XBGR8888 || t->format == WL_SHM_FORMAT_ABGR8888) {
+        for (uint32_t y = 0; y < t->h; y++) {
+            uint8_t *p = px + y * t->stride;
+            for (uint32_t x = 0; x < t->w; x++, p += 4) {
+                uint8_t r = p[0];
+                p[0] = p[2], p[2] = r;
+            }
+        }
+    }
+    screen_ready(t);
+}
+static const struct zwlr_screencopy_frame_v1_listener on_copy = {copy_buffer, copy_flags, copy_ready, copy_failed, copy_damage};
+
 static void next_frame(Taker *t) {
+    if (t->fallback) {
+        if (t->copy) return;
+        W.now = (Damage){0};
+        t->retry_at = 0;
+        t->copy = zwlr_screencopy_manager_v1_capture_output(W.copies, 1, t->fallback);
+        zwlr_screencopy_frame_v1_add_listener(t->copy, &on_copy, t);
+        return;
+    }
     if (t->frame || !t->ready) return;
     t->retry_at = 0;
     t->frame = ext_image_copy_capture_session_v1_create_frame(t->cap);
@@ -271,20 +362,8 @@ static void cap_done(void *d, Capture *c) {
         t->ready = false;
         return;
     }
-    if (t->new_w != t->w || t->new_h != t->h || !t->shm[0].buf) {
-        if (screen) {
-            server_lock();
-            server_screen(NULL, 0, 0, 0);
-            server_unlock();
-            server_say("screen %ux%u", t->new_w, t->new_h);
-        }
-        for (int i = 0; i < 2; i++) shm_free(&t->shm[i]);
-        t->w = t->new_w, t->h = t->new_h, t->back = 0;
-        for (int i = 0; i < (screen ? 2 : 1); i++)
-            if (!shm_new(&t->shm[i], t->w, t->h, t->format)) abort();
-        if (screen) W.last.all = true;
-        if (screen) W.waiting = false;
-    }
+    if (t->new_w != t->w || t->new_h != t->h || !t->shm[0].buf)
+        buffers(t, t->new_w, t->new_h, t->format, t->new_w * 4);
     t->ready = true;
     if (!screen || !W.waiting) next_frame(t);
 }
@@ -339,11 +418,21 @@ static void open_screen(void) {
         W.screen.retry_at = now_us() + 500000;
         return;
     }
-    W.shown = o->id;
-    pthread_mutex_lock(&W.mu);
-    if (W.vptr) zwlr_virtual_pointer_v1_destroy(W.vptr);
-    W.vptr = zwlr_virtual_pointer_manager_v1_create_virtual_pointer_with_output(W.pointers, W.seat, o->out);
-    pthread_mutex_unlock(&W.mu);
+    // Keep the pointer mapped to this output across capture restarts. On a
+    // headless seat it can be the only pointer. Removing it before replacing
+    // it invalidates the wl_pointer used below for cursor capture on Sway.
+    if (!W.vptr || W.shown != o->id) {
+        pthread_mutex_lock(&W.mu);
+        struct zwlr_virtual_pointer_v1 *old = W.vptr;
+        W.vptr = zwlr_virtual_pointer_manager_v1_create_virtual_pointer_with_output(W.pointers, W.seat, o->out);
+        if (old) zwlr_virtual_pointer_v1_destroy(old);
+        pthread_mutex_unlock(&W.mu);
+        W.shown = o->id;
+    }
+    if (!W.sources || !W.captures) {
+        W.screen.fallback = o->out;
+        return next_frame(&W.screen);
+    }
     W.source = ext_output_image_capture_source_manager_v1_create_source(W.sources, o->out);
     open_taker();
     W.cur_in = W.cur_have = false, W.hot_x = W.hot_y = 0;
@@ -452,12 +541,14 @@ static void way_input(const WireEvent *e) {
 
 static void way_release(void) {
     pthread_mutex_lock(&W.mu);
+    free(W.clip);
+    W.clip = NULL;
     for (uint16_t c = 0; c < 256; c++)
         if (W.held[c]) press(c, false);
     for (int b = 0; b < 5; b++)
         if (W.button[b] && W.vptr) button(b, false);
     if (W.vptr) zwlr_virtual_pointer_v1_frame(W.vptr);
-    W.fine = false;
+    W.moved = W.fine = false;
     wl_display_flush(W.dpy);
     pthread_mutex_unlock(&W.mu);
 }
@@ -488,14 +579,15 @@ static void dev_selection(void *d, struct ext_data_control_device_v1 *v, struct 
     (void)d, (void)v;
     if (W.offer) ext_data_control_offer_v1_destroy(W.offer);
     W.offer = o;
-    if (!o || !W.offer_kinds || W.offer_ours || W.offer_secret || !atomic_load(&W.on)) return;
+    uint32_t session = server_clip_session();
+    if (!o || !W.offer_kinds || W.offer_ours || W.offer_secret || !session) return;
     int fd[2];
     if (pipe2(fd, O_CLOEXEC)) return;
     uint32_t k = W.offer_kinds;
     ext_data_control_offer_v1_receive(o, k & HAS_UTF8 ? "text/plain;charset=utf-8" : k & HAS_UTF8_X ? "UTF8_STRING" : k & HAS_TEXT ? "text/plain" : "image/png", fd[1]);
     wl_display_flush(W.dpy);
     close(fd[1]);
-    pipe_read(fd[0], k & ~(uint32_t)HAS_PNG ? CLIP_TEXT : CLIP_PNG);
+    pipe_read(fd[0], k & ~(uint32_t)HAS_PNG ? CLIP_TEXT : CLIP_PNG, session);
 }
 static void dev_finished(void *d, struct ext_data_control_device_v1 *v) {
     (void)d;
@@ -569,6 +661,11 @@ static void seat_caps(void *d, struct wl_seat *s, uint32_t c) {
     (void)d;
     if (c & WL_SEAT_CAPABILITY_KEYBOARD && !W.kb) W.kb = wl_seat_get_keyboard(s), wl_keyboard_add_listener(W.kb, &on_kb, NULL);
     if (c & WL_SEAT_CAPABILITY_POINTER && !W.ptr) W.ptr = wl_seat_get_pointer(s);
+    if (!(c & WL_SEAT_CAPABILITY_POINTER) && W.ptr) {
+        if (wl_pointer_get_version(W.ptr) >= WL_POINTER_RELEASE_SINCE_VERSION) wl_pointer_release(W.ptr);
+        else wl_pointer_destroy(W.ptr);
+        W.ptr = NULL;
+    }
 }
 static void seat_name(void *d, struct wl_seat *s, const char *n) { (void)d, (void)s, (void)n; }
 static const struct wl_seat_listener on_seat = {seat_caps, seat_name};
@@ -581,7 +678,10 @@ static void reg_add(void *d, struct wl_registry *r, uint32_t id, const char *i, 
     BIND(sources, ext_output_image_capture_source_manager_v1, 1);
     BIND(captures, ext_image_copy_capture_manager_v1, 1);
     BIND(data, ext_data_control_manager_v1, 1);
-    BIND(pointers, zwlr_virtual_pointer_manager_v1, 2);
+    if (v >= 2) {
+        BIND(copies, zwlr_screencopy_manager_v1, 2);
+        BIND(pointers, zwlr_virtual_pointer_manager_v1, 2);
+    }
     BIND(keyboards, zwp_virtual_keyboard_manager_v1, 1);
 #undef BIND
     if (!strcmp(i, wl_seat_interface.name) && !W.seat) {
@@ -598,7 +698,10 @@ static void reg_gone(void *d, struct wl_registry *r, uint32_t id) {
     (void)d, (void)r;
     for (int i = 0; i < W.out_n; i++)
         if (W.outs[i].id == id) {
-            if (W.source && W.shown == id) close_screen(), W.screen.retry_at = now_us() + 300000;
+            if (W.shown == id) {
+                W.shown = 0;
+                if (W.source || W.screen.fallback) close_screen(), W.screen.retry_at = now_us() + 300000;
+            }
             wl_output_destroy(W.outs[i].out);
             W.outs[i] = W.outs[--W.out_n];
             return;
@@ -617,7 +720,7 @@ static void *run(void *arg) {
             was = on;
             if (!on) close_screen();
         }
-        if (on && !W.screen.cap && now >= W.screen.retry_at) {
+        if (on && !W.screen.cap && !W.screen.fallback && now >= W.screen.retry_at) {
             if (W.source) close_screen();
             open_screen();
         }
@@ -630,7 +733,7 @@ static void *run(void *arg) {
         Taker *t[] = {&W.screen, &W.image};
         for (int i = 0; i < 2; i++) {
             if (!t[i]->retry_at) continue;
-            if (t[i]->cap && now >= t[i]->retry_at) next_frame(t[i]);
+            if ((t[i]->cap || t[i]->fallback) && now >= t[i]->retry_at) next_frame(t[i]);
             else if (t[i]->retry_at < next) next = t[i]->retry_at;
         }
         while (wl_display_prepare_read(W.dpy)) wl_display_dispatch_pending(W.dpy);
@@ -663,8 +766,9 @@ static bool way_start(const char *output, char *why, size_t why_len) {
     W.reg = wl_display_get_registry(W.dpy);
     wl_registry_add_listener(W.reg, &on_reg, NULL);
     wl_display_roundtrip(W.dpy);
-    if (!W.shm || !W.seat || !W.sources || !W.captures || !W.pointers || !W.keyboards) {
-        snprintf(why, why_len, "this desktop lacks %s", !W.sources || !W.captures ? "ext-image-copy-capture" : !W.pointers ? "wlr-virtual-pointer" : !W.keyboards ? "virtual-keyboard" : "a seat");
+    bool capture = (W.sources && W.captures) || W.copies;
+    if (!W.shm || !W.seat || !capture || !W.pointers || !W.keyboards) {
+        snprintf(why, why_len, "this desktop lacks %s", !capture ? "a supported capture protocol" : !W.pointers ? "wlr-virtual-pointer v2" : !W.keyboards ? "virtual-keyboard" : "a seat or shared memory");
         wl_display_disconnect(W.dpy);
         return false;
     }

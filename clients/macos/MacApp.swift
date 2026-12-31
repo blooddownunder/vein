@@ -20,7 +20,7 @@ struct VeinMacApp: App {
             .handlesExternalEvents(matching: ["*"])
             .defaultSize(width: 560, height: 520).windowStyle(.hiddenTitleBar).windowBackgroundDragBehavior(.enabled)
         WindowGroup("Remote screen", id: "session", for: UUID.self) { $id in
-            if let c = store.list.first(where: { $0.id == id }) { SessionWindow(connection: c) }
+            if let id { SessionDestination(id: id, store: store) }
         }
         .defaultSize(width: 1280, height: 772)
         .restorationBehavior(.disabled)
@@ -45,17 +45,27 @@ struct SessionMenu: View {
     @AppStorage("clipboard") private var clipboard = true
 
     var body: some View {
+        if !session.serverVersion.isEmpty { Text("Server \(session.serverVersion)") }
+        if session.readOnly {
+            Label("View only", systemImage: "eye")
+            if session.canRequestControl {
+                Button("Request Control") { session.open() }
+            }
+        }
+        else if !session.serverVersion.isEmpty && session.phase == .connected {
+            Button("Switch to View Only") { session.open(VEIN_WATCH) }
+        }
         Toggle("Sound", isOn: $session.soundOn)
-        Toggle("Share Clipboard", isOn: Binding { clipboard } set: { clipboard = $0; actions.clipboard.on = $0 })
+        Toggle("Share Clipboard", isOn: Binding { clipboard } set: { clipboard = $0; actions.clipboard.on = $0 }).disabled(session.readOnly)
         Toggle("Send Mac Shortcuts to the VM", isOn: Binding { systemKeys && AXIsProcessTrusted() } set: {
             systemKeys = $0
             if $0 { askForKeys() }
-        })
+        }).disabled(session.readOnly)
         Divider()
         Toggle("Bandwidth Panel", isOn: $session.bandwidthHud)
         Toggle("Compression and fps Panel", isOn: $session.pictureHud)
         Divider()
-        Button("Type Clipboard as Keys") { if let t = NSPasteboard.general.string(forType: .string) { session.paste(t) } }
+        Button("Type Clipboard as Keys") { if let t = NSPasteboard.general.string(forType: .string) { session.paste(t) } }.disabled(!session.canControl)
         Button("Actual Size", action: actions.actualSize)
         Button("Full Screen (⌃⌥F)") { NSApp.keyWindow?.toggleFullScreen(nil) }
         Button("Disconnect (⌃⌥Q)", action: actions.disconnect)
@@ -72,14 +82,22 @@ struct ConnectionList: View {
     @Environment(\.openWindow) private var openWindow
     @State private var editing: Connection?
     @State private var selected: UUID?
+    @State private var pasted: PairingLink?
+    @State private var help = false
+
+    private func connect(_ c: Connection) {
+        // SwiftUI brings an existing window forward without calling onAppear.
+        store.reopen.send(c.id)
+        openWindow(value: c.id)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            Masthead(paused: editing != nil).frame(height: 270)
+            Masthead(paused: editing != nil || help).frame(height: 220)
             List(store.list, selection: $selected) { c in
                 HStack(spacing: 0) {
                     if KeyStore.get(c.id) == nil { Button { editing = c } label: { ConnectionRow(connection: c).contentShape(.rect) }.accessibilityHint("Opens its settings") }
-                    else { Button { openWindow(value: c.id) } label: { ConnectionRow(connection: c).contentShape(.rect) } }
+                    else { Button { connect(c) } label: { ConnectionRow(connection: c).contentShape(.rect) } }
                 }
                 .buttonStyle(.plain).padding(.vertical, 10).padding(.horizontal, 10)
                 .listRowSeparatorTint(Blood.rule)
@@ -90,11 +108,14 @@ struct ConnectionList: View {
             }
             .listStyle(.plain).scrollContentBackground(.hidden)
             .contextMenu(forSelectionType: UUID.self) { _ in } primaryAction: { ids in
-                for c in store.list where ids.contains(c.id) { if KeyStore.get(c.id) == nil { editing = c } else { openWindow(value: c.id) } }
+                for c in store.list where ids.contains(c.id) { if KeyStore.get(c.id) == nil { editing = c } else { connect(c) } }
             }
             .overlay { if store.list.isEmpty { NoConnections() } }
             HStack {
-                WrittenInBlood()
+                Button("Paste invitation") {
+                    pasted = PairingLink(text: NSPasteboard.general.string(forType: .string) ?? "")
+                }.buttonStyle(StampButton())
+                Button("Nearby and help") { help = true }.buttonStyle(PlainInkButton())
                 Spacer()
                 Button("Add connection") { editing = Connection() }.buttonStyle(PlainInkButton())
             }
@@ -103,10 +124,13 @@ struct ConnectionList: View {
         }
         .ignoresSafeArea(edges: .top)
         .background { Tide(paused: editing != nil) }
-        .frame(minWidth: 460, minHeight: 440)
+        .frame(minWidth: 540, minHeight: 460)
         .tint(Blood.hot).preferredColorScheme(.dark)
         .sheet(item: $editing) { ConnectionForm(connection: $0) }
-        .modifier(Pairing(before: { editing = nil }) { openWindow(value: $0.id) })
+        .sheet(isPresented: $help) {
+            ConnectionHelp(pasted: $pasted, edit: { editing = $0 }, connect: connect)
+        }
+        .modifier(Pairing(before: { editing = nil; help = false }, pasted: $pasted, added: connect))
         .onAppear {
             #if DEBUG
             Snapshot.look()
@@ -123,6 +147,7 @@ struct ConnectionForm: View {
     @State private var key = ""
     @State private var choosing = false
     @State private var invalidPaste = false
+    @State private var saveError = false
 
     private var keyOK: Bool { key.isEmpty ? KeyStore.get(connection.id) != nil : KeyStore.parse(key) != nil }
 
@@ -146,6 +171,7 @@ struct ConnectionForm: View {
             Picker("VM's keyboard layout", selection: $connection.layout) { ForEach(Layout.all) { Text($0.name).tag($0.id) } }
         }
         .formStyle(.grouped).bloodForm()
+        .alert("Unlock Keychain and try again", isPresented: $saveError) { Button("OK") {} }
         .frame(width: 500)
         .alert("No valid key on the clipboard", isPresented: $invalidPaste) {
             Button("OK") {}
@@ -159,25 +185,44 @@ struct ConnectionForm: View {
             ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
             ToolbarItem(placement: .confirmationAction) {
                 Button("Save") {
-                    connection.host = connection.host.trimmingCharacters(in: .whitespaces)
-                    if !key.isEmpty { KeyStore.set(key, for: connection.id) }
-                    store.put(connection)
+                    guard store.edit(connection, key: key) else { saveError = true; return }
                     dismiss()
                 }
-                .disabled(connection.host.isEmpty || !(1...65535).contains(connection.port) || !keyOK)
+                .disabled(!Connection.validHost(connection.host.trimmingCharacters(in: .whitespaces)) || !(1...65535).contains(connection.port) || !keyOK)
             }
         }
     }
 }
 
+private struct SessionDestination: View {
+    let id: UUID
+    @ObservedObject var store: ConnectionStore
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        if let c = store.list.first(where: { $0.id == id }) {
+            SessionWindow(connection: c, store: store)
+        } else {
+            // The row was deleted or its replacement authenticated.
+            Color.clear.onAppear { dismiss() }
+        }
+    }
+}
+
 struct SessionWindow: View {
+    let connection: Connection
+    let store: ConnectionStore
     @StateObject private var session: RemoteSession
     @State private var clipboard = MacClipboard()
     @State private var window: NSWindow?
     @State private var keysTip = MacSettings.systemKeys && !AXIsProcessTrusted() && !UserDefaults.standard.bool(forKey: "keysTip")
     @Environment(\.dismiss) private var dismiss
 
-    init(connection: Connection) { _session = StateObject(wrappedValue: RemoteSession(connection, clipboard: true)) }
+    init(connection: Connection, store: ConnectionStore) {
+        self.connection = connection
+        self.store = store
+        _session = StateObject(wrappedValue: RemoteSession(connection, store: store, clipboard: true))
+    }
 
     private var actions: SessionActions { SessionActions(clipboard: clipboard, actualSize: actualSize, disconnect: { dismiss() }) }
 
@@ -185,16 +230,18 @@ struct SessionWindow: View {
         ZStack {
             Color.black
             MacViewHost(session: session, clipboard: clipboard) { dismiss() }
-            SessionCover(session: session, noAnswer: "Check that the VM is running, and that Local Network is on for Vein in System Settings, Privacy & Security.") { dismiss() }
-                .allowsHitTesting(session.phase != .connected)
+            SessionCover(session: session, noAnswer: "Check that sharing is on, and that Local Network is on for Vein in System Settings, Privacy & Security.") { dismiss() }
+                .allowsHitTesting(session.phase != .connected || !session.hasPicture)
             if session.bandwidthHud || session.pictureHud, session.phase == .connected {
                 Huds(model: session.hud, bandwidth: session.bandwidthHud, picture: session.pictureHud)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(10)
             }
         }
-        .overlay(alignment: .bottom) { if keysTip, session.phase == .connected { tip } }
+        .overlay(alignment: .bottom) { if keysTip, session.canControl { tip } }
         .overlay(alignment: .top) {
-            if session.pasting {
+            if session.readOnly && session.phase == .connected {
+                Note { Label("View only", systemImage: "eye") }.padding(8)
+            } else if session.pasting {
                 Note { ProgressView().controlSize(.small); Text("Typing…"); Button("Cancel") { session.cancelPaste() }.buttonStyle(.plain).foregroundStyle(Blood.hot) }.padding(8)
             }
         }
@@ -203,7 +250,7 @@ struct SessionWindow: View {
         .toolbar {
             Menu("Omarchy shortcuts", systemImage: "command") {
                 ForEach(Shortcut.pinned, id: \.self) { group in Section { ForEach(group) { s in Button("\(s.title)   \(s.label)") { session.send(s) } } } }
-            }
+            }.disabled(!session.canControl)
             Menu("Options", systemImage: "ellipsis.circle") { SessionMenu(session: session, actions: actions) }
         }
         .toolbarBackground(Color(red: 0.13, green: 0.025, blue: 0.045), for: .windowToolbar).toolbarBackgroundVisibility(.visible, for: .windowToolbar)
@@ -212,6 +259,13 @@ struct SessionWindow: View {
         .focusedSceneValue(\.sessionActions, actions)
         .preferredColorScheme(.dark)
         .onAppear { session.open(); Snapshot.start(session) { window } }
+        .onChange(of: connection) { _, _ in
+            if !session.refresh() { dismiss() }
+        }
+        .onReceive(store.reopen) { id in
+            guard id == connection.id, session.phase != .connected, session.phase != .connecting else { return }
+            session.open()
+        }
         .onDisappear { session.close() }
     }
 

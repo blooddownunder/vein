@@ -78,6 +78,7 @@ func TestWebPairing(t *testing.T) {
 			Accounts   []access
 			Hosts      []string
 			Invitation string
+			DeviceID   string
 		}
 	}
 	request := func(method, cookie, from, body string, wantStatus, wantCode int) reply {
@@ -137,7 +138,7 @@ func TestWebPairing(t *testing.T) {
 	port.Close()
 	first := request("POST", admin, origin, body, 200, 0).Data
 	p, _, err := Load(path)
-	if err != nil || p.Control || !m.running() || first.Invitation != p.invitation("192.168.1.50") {
+	if err != nil || p.Control || !m.running() || first.DeviceID != p.ID || first.Invitation != p.invitation("192.168.1.50") {
 		t.Fatal("web pairing failed to issue a working viewer invitation")
 	}
 	conn := m.live.conn
@@ -161,6 +162,10 @@ func TestWebPairing(t *testing.T) {
 		t.Fatal("audio still enabled")
 	}
 	rev = off.State.Revision
+	endpoint = "/api/vein/discovery"
+	request("POST", token("viewer"), origin, enable, 403, 0)
+	request("POST", admin, origin, enable, 200, -4)
+	request("POST", admin, origin, fmt.Sprintf(`{"revision":%q,"enabled":true}`, rev), 200, -12)
 	endpoint = "/api/vein/pairing"
 	request("POST", admin, origin, body, 200, -4)
 	request("POST", admin, origin, create(rev, "admin", true, "203.0.113.1"), 200, -5)
@@ -173,8 +178,8 @@ func TestWebPairing(t *testing.T) {
 	current := request("GET", admin, "", "", 200, 0).Data.State
 	if !current.Saved || current.Active == nil || !current.Active.Control || current.Active.User != "admin" ||
 		current.Revision != second.State.Revision || !strings.HasPrefix(second.Invitation, "vein://[fd00::1]:4900?") ||
-		m.live.conn != conn || p.Authorized(path, store) {
-		t.Fatal("rotation did not apply in place")
+		m.live.conn != conn || !p.Authorized(path, store) || len(current.Devices) != 2 {
+		t.Fatal("adding a second device disturbed the first")
 	}
 	request("DELETE", admin, origin, body, 200, -4)
 	request("DELETE", admin, "http://other.local", body, 403, 0)
@@ -187,7 +192,11 @@ func TestWebPairing(t *testing.T) {
 	if state.Active == nil || !state.Active.Control {
 		t.Fatal("pairing did not survive restart")
 	}
-	removed := request("DELETE", admin, origin, `{"revision":"`+state.Revision+`"}`, 200, 0).Data
+	after := request("DELETE", admin, origin, `{"revision":"`+state.Revision+`","id":"`+p.ID+`"}`, 200, 0).Data.State
+	if len(after.Devices) != 1 || after.Devices[0].User != "admin" || p.Authorized(path, store) || !restarted.running() {
+		t.Fatal("individual revoke affected another device")
+	}
+	removed := request("DELETE", admin, origin, `{"revision":"`+after.Revision+`"}`, 200, 0).Data
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) || removed.State.Saved || restarted.running() {
 		t.Fatal("unpair left a key or listener")
 	}

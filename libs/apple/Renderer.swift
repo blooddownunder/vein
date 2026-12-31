@@ -48,29 +48,60 @@ final class Renderer {
         CVMetalTextureCacheCreate(nil, nil, d, nil, &textures)
     }
 
-    func upload(_ f: VeinFrame) {
+    /// A new session can have the same resolution but a different picture.
+    func reset() {
+        discardFrame()
+        cursorVisible = false
+        hot = .zero
+    }
+
+    /// A resolution change need not resend the cursor.
+    func discardFrame() {
+        screen = nil
+        whole = nil
+        video = nil
+        owner = nil
+        if let textures { CVMetalTextureCacheFlush(textures, 0) }
+        stale = false
+        size = .zero
+    }
+
+    func upload(_ f: VeinFrame) -> Bool {
         let w = Int(f.width), h = Int(f.height), stride = w * 4
         var area = MTLRegionMake2D(Int(f.x0), Int(f.y0), Int(f.x1 - f.x0), Int(f.y1 - f.y0))
         if screen?.width != w || screen?.height != h {
             let t = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
             screen = device.makeTexture(descriptor: t)
-            t.usage = [.shaderRead, .renderTarget]
-            t.storageMode = .private
-            whole = device.makeTexture(descriptor: t)
+            whole = nil
             size = CGSize(width: w, height: h)
             area = MTLRegionMake2D(0, 0, w, h)
         }
+        guard let screen else { return false }
         if area.size.width > 0, area.size.height > 0 {
-            screen?.replace(region: area, mipmapLevel: 0, withBytes: f.pixels + area.origin.y * stride + area.origin.x * 4, bytesPerRow: stride)
+            screen.replace(region: area, mipmapLevel: 0, withBytes: f.pixels + area.origin.y * stride + area.origin.x * 4, bytesPerRow: stride)
         }
-        guard f.video_count > 0, let image = f.video, let map = f.video_tiles else { video = nil; return }
+        if f.video_count == 0 {
+            video = nil
+            owner = nil
+            stale = false
+            return true
+        }
+        // Tile-only sessions don't need a second, full-size render target.
+        if whole == nil {
+            let t = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
+            t.usage = [.shaderRead, .renderTarget]
+            t.storageMode = .private
+            whole = device.makeTexture(descriptor: t)
+        }
+        guard whole != nil, let image = f.video, let map = f.video_tiles else { return false }
         let b = Unmanaged<CVPixelBuffer>.fromOpaque(image).takeUnretainedValue()
-        guard let luma = plane(b, 0, .r8Unorm), let chroma = plane(b, 1, .rg8Unorm) else { video = nil; return }
+        guard let luma = plane(b, 0, .r8Unorm), let chroma = plane(b, 1, .rg8Unorm) else { return false }
         video = (luma, chroma)
         // A new buffer each time: the graphics chip may still be reading the last one.
         owner = device.makeBuffer(bytes: map, length: Int(f.cols * f.rows))
         columns = f.cols
         stale = true
+        return owner != nil
     }
 
     private func plane(_ b: CVPixelBuffer, _ i: Int, _ format: MTLPixelFormat) -> CVMetalTexture? {
@@ -81,15 +112,15 @@ final class Renderer {
     }
 
     /// Puts tiles and video into one picture at the guest's size, so zooming filters across their borders.
-    private func compose(_ buf: MTLCommandBuffer) {
-        guard stale, let video, let screen, let whole, let owner,
-              let y = CVMetalTextureGetTexture(video.luma), let c = CVMetalTextureGetTexture(video.chroma) else { return }
-        stale = false
+    private func compose(_ buf: MTLCommandBuffer) -> Bool {
+        guard stale else { return true }
+        guard let video, let screen, let whole, let owner,
+              let y = CVMetalTextureGetTexture(video.luma), let c = CVMetalTextureGetTexture(video.chroma) else { return false }
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = whole
         pass.colorAttachments[0].loadAction = .dontCare
         pass.colorAttachments[0].storeAction = .store
-        guard let e = buf.makeRenderCommandEncoder(descriptor: pass) else { return }
+        guard let e = buf.makeRenderCommandEncoder(descriptor: pass) else { return false }
         var all = SIMD4<Float>(-1, 1, 2, 2)
         e.setRenderPipelineState(composePipe)
         e.setVertexBytes(&all, length: 16, index: 0)
@@ -103,6 +134,7 @@ final class Renderer {
         e.endEncoding()
         // The decoder may reuse the picture's memory once these go.
         buf.addCompletedHandler { _ in withExtendedLifetime(video) {} }
+        return true
     }
 
     func setCursor(_ bgra: [UInt8]) {
@@ -110,11 +142,13 @@ final class Renderer {
     }
 
     /// `frame` and `cursorFrame` are in points inside `bounds`.
-    func draw(_ layer: CAMetalLayer, bounds: CGSize, frame: CGRect, cursorFrame: CGRect) {
-        guard bounds.width > 0, let drawable = layer.nextDrawable(), let buf = queue.makeCommandBuffer() else { return }
-        paint(drawable.texture, buf, bounds, frame, cursorFrame)
+    func draw(_ layer: CAMetalLayer, bounds: CGSize, frame: CGRect, cursorFrame: CGRect) -> Bool {
+        guard bounds.width > 0, bounds.height > 0, !frame.isEmpty,
+              let drawable = layer.nextDrawable(), let buf = queue.makeCommandBuffer(),
+              paint(drawable.texture, buf, bounds, frame, cursorFrame) else { return false }
         buf.present(drawable)
         buf.commit()
+        return true
     }
 
     #if DEBUG
@@ -123,7 +157,7 @@ final class Renderer {
         d.usage = .renderTarget
         d.storageMode = .shared
         guard let t = device.makeTexture(descriptor: d), let buf = queue.makeCommandBuffer() else { return nil }
-        paint(t, buf, bounds, frame, .zero)
+        guard paint(t, buf, bounds, frame, .zero) else { return nil }
         buf.commit()
         buf.waitUntilCompleted()
         var px = [UInt8](repeating: 0, count: t.width * t.height * 4)
@@ -133,14 +167,14 @@ final class Renderer {
     }
     #endif
 
-    private func paint(_ to: MTLTexture, _ buf: MTLCommandBuffer, _ bounds: CGSize, _ frame: CGRect, _ cursorFrame: CGRect) {
-        compose(buf)
+    private func paint(_ to: MTLTexture, _ buf: MTLCommandBuffer, _ bounds: CGSize, _ frame: CGRect, _ cursorFrame: CGRect) -> Bool {
+        guard let picture = video == nil ? screen : whole, compose(buf) else { return false }
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = to
         pass.colorAttachments[0].loadAction = .clear
         pass.colorAttachments[0].storeAction = .store
         pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
-        guard let e = buf.makeRenderCommandEncoder(descriptor: pass) else { return }
+        guard let e = buf.makeRenderCommandEncoder(descriptor: pass) else { return false }
         func quad(_ r: CGRect, _ pipe: MTLRenderPipelineState, _ t: MTLTexture) {
             var v = SIMD4<Float>(Float(r.minX / bounds.width * 2 - 1), Float(1 - r.minY / bounds.height * 2),
                                  Float(r.width / bounds.width * 2), Float(r.height / bounds.height * 2))
@@ -150,10 +184,10 @@ final class Renderer {
             e.setFragmentSamplerState(sampler, index: 0)
             e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         }
-        if let picture = video == nil ? screen : whole {
-            quad(frame, screenPipe, picture)
-            if cursorVisible { quad(cursorFrame, cursorPipe, cursor) }
-        }
+        quad(frame, screenPipe, picture)
+        if cursorVisible && !cursorFrame.isEmpty { quad(cursorFrame, cursorPipe, cursor) }
         e.endEncoding()
+        stale = false
+        return true
     }
 }

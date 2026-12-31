@@ -1,14 +1,18 @@
 # Starts when the VM connects to its sockets, and ends with the VM.
 [Unit]
 Description=Vein display server for VM %i
+Wants=vein-discovery@%i.service
 After=network.target
 # So that it stops after the VMs when the host shuts down.
 Before=pve-guests.service libvirt-guests.service
 
 [Service]
+Environment=VEIN_DISCOVERY_UNIT=1
 EnvironmentFile=/etc/vein/%i.conf
 LoadCredential=key:/etc/vein/%i.key
-ExecStart=/usr/lib/vein/veind --key ${CREDENTIALS_DIRECTORY}/key --port ${PORT} --mode ${MODE} $OPTIONS
+StateDirectory=vein-pairs-%i
+StateDirectoryMode=0700
+ExecStart=/usr/lib/vein/veind --key ${CREDENTIALS_DIRECTORY}/key --devices ${STATE_DIRECTORY}/. --port ${PORT} --mode ${MODE} $OPTIONS
 NotifyAccess=main
 LimitMEMLOCK=infinity
 CPUWeight=500

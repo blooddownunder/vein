@@ -6,6 +6,7 @@ import {
   Badge,
   Button,
   Divider,
+  Input,
   Modal,
   QRCode,
   Select,
@@ -17,7 +18,7 @@ import { QrCodeIcon, RefreshCwIcon } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import * as api from '@/api/vein.ts';
-import type { VeinAccess, VeinConfig } from '@/api/vein.ts';
+import type { Device, VeinAccess, VeinConfig } from '@/api/vein.ts';
 import { videoModeAtom } from '@/jotai/screen.ts';
 
 const errors: Record<number, string> = {
@@ -28,7 +29,10 @@ const errors: Record<number, string> = {
   [-6]: 'invalidAccount',
   [-7]: 'listener',
   [-8]: 'usbBusy',
-  [-9]: 'audioFailed'
+  [-9]: 'audioFailed',
+  [-10]: 'invalidDevice',
+  [-11]: 'full',
+  [-12]: 'needMdns'
 };
 
 export const Vein = () => {
@@ -39,7 +43,9 @@ export const Vein = () => {
   const [config, setConfig] = useState<VeinConfig>();
   const [username, setUsername] = useState('');
   const [host, setHost] = useState('');
-  const [invitation, setInvitation] = useState('');
+  const [label, setLabel] = useState('');
+  const [viewOnly, setViewOnly] = useState(false);
+  const [invitation, setInvitation] = useState<{ link: string; device: Device }>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const version = useRef<symbol>();
@@ -52,7 +58,7 @@ export const Vein = () => {
     setBusy(true);
     setError('');
     setConfig(undefined);
-    setInvitation('');
+    setInvitation(undefined);
     try {
       const rsp = await api.getPairing();
       if (request !== version.current) return;
@@ -86,22 +92,55 @@ export const Vein = () => {
   // Never save the invitation in browser storage or fetch an existing key.
   useEffect(() => {
     if (!invitation) return;
-    const hide = () => setInvitation('');
-    const timer = window.setTimeout(hide, 120_000);
+    const generation = version.current;
+    let closed = false;
+    let next: number;
+    const hide = () => {
+      closed = true;
+      setInvitation(undefined);
+    };
+    // Remove the code as soon as this particular invitation has been used or
+    // revoked. The board owns the expiry clock, which can differ from the PC's.
+    async function check(id: string) {
+      try {
+        const rsp = await api.getPairing();
+        if (closed || generation !== version.current) return;
+        if (rsp.code !== 0) {
+          hide();
+          setError(errors[rsp.code] || 'failed');
+          return;
+        }
+        const data: VeinConfig = rsp.data;
+        const current = data.state.devices.find((item) => item.id === id);
+        if (!current?.expires || !current.enabled) {
+          hide();
+          setLabel('');
+          setConfig(data);
+          return;
+        }
+      } catch {
+        // Keep the local expiry in force during a brief network outage.
+      }
+      if (!closed && generation === version.current) next = window.setTimeout(() => check(id), 3000);
+    }
+    next = window.setTimeout(() => check(invitation.device.id), 3000);
+    const timer = window.setTimeout(() => { hide(); void load(); }, 300_000);
     document.addEventListener('visibilitychange', hide);
     window.addEventListener('pagehide', hide);
     return () => {
+      closed = true;
+      window.clearTimeout(next);
       window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', hide);
       window.removeEventListener('pagehide', hide);
     };
-  }, [invitation]);
+  }, [invitation, load]);
 
   const selected = config?.accounts.find((item) => item.user === username);
   const state = config?.state;
   const access = (item: VeinAccess) => `${item.user} · ${t(item.control ? 'control' : 'view')}`;
 
-  async function change(action: 'pair' | 'remove' | 'audio') {
+  async function change(action: 'pair' | 'remove' | 'audio' | 'discovery', id?: string) {
     if (busy || !config || (!selected && action === 'pair')) return;
     const request = Symbol();
     version.current = request;
@@ -110,11 +149,13 @@ export const Vein = () => {
     try {
       const { revision } = config.state;
       const rsp =
-        action === 'audio'
-          ? await api.setAudio(revision, !config.audio.enabled)
-          : action === 'remove'
-            ? await api.unpair(revision)
-            : await api.pair(revision, host.trim(), selected!);
+        action === 'discovery'
+          ? await api.setDiscovery(revision, !config.state.discoverable)
+          : action === 'audio'
+            ? await api.setAudio(revision, !config.audio.enabled)
+            : action === 'remove'
+              ? await api.unpair(revision, id)
+              : await api.pair(revision, host.trim(), selected!, label.trim(), viewOnly);
       if (request !== version.current) return;
       if (rsp.code !== 0) {
         setError(errors[rsp.code] || 'failed');
@@ -124,7 +165,12 @@ export const Vein = () => {
       if (action === 'pair') {
         // Release this tab's H.264 encoder without changing its saved preference.
         setVideoMode('mjpeg');
-        if (!document.hidden) setInvitation(rsp.data.invitation);
+        const device = (rsp.data.state.devices as Device[]).find((item) => item.id === rsp.data.deviceId);
+        if (!device?.expires || !device.enabled) {
+          setError('changed');
+        } else if (!document.hidden) {
+          setInvitation({ link: rsp.data.invitation, device });
+        }
       }
     } catch {
       if (request === version.current) setError('failed');
@@ -133,18 +179,14 @@ export const Vein = () => {
     }
   }
 
-  function confirm(remove: boolean) {
-    if (!state?.saved && !remove) {
-      void change('pair');
-      return;
-    }
+  function confirmRemove(device?: Device) {
     modal.confirm({
-      title: t(remove ? 'removeTitle' : 'replaceTitle'),
-      content: t(remove ? 'removeHint' : 'replaceHint'),
-      okText: t(remove ? 'remove' : 'replace'),
+      title: device ? `${t('remove')} · ${device.label}` : t('removeTitle'),
+      content: t(device ? 'removeOne' : 'removeHint'),
+      okText: t('remove'),
       okButtonProps: { danger: true },
       cancelText: t('cancel'),
-      onOk: () => change(remove ? 'remove' : 'pair')
+      onOk: () => change('remove', device?.id)
     });
   }
 
@@ -162,7 +204,11 @@ export const Vein = () => {
     <>
       {contextHolder}
       <div ref={heading} className="flex scroll-mt-14 flex-wrap items-center justify-between gap-2">
-        <div className="text-base">{t('title')}</div>
+        <div className="text-base">
+          {t('title')} {state?.version}{' '}
+          <a className="text-xs underline" href="https://github.com/blooddownunder/vein/releases/latest"
+            target="_blank" rel="noreferrer">{t('updates')}</a>
+        </div>
         {state && (
           <Badge
             status={state.active ? 'success' : state.saved ? 'warning' : 'default'}
@@ -186,8 +232,8 @@ export const Vein = () => {
         )}
         {invitation ? (
           <div className="flex flex-col items-center gap-4 text-center">
-            {canOpenApp && invitation.startsWith('vein://') && (
-              <Button type="primary" onClick={() => window.location.assign(invitation)}>
+            {canOpenApp && invitation.link.startsWith('vein://') && (
+              <Button type="primary" onClick={() => window.location.assign(invitation.link)}>
                 {t('openApp')}
               </Button>
             )}
@@ -197,7 +243,7 @@ export const Vein = () => {
             </div>
             <div className="max-w-full rounded-xl bg-white p-5">
               <QRCode
-                value={invitation}
+                value={invitation.link}
                 size={208}
                 bordered={false}
                 color="#000000"
@@ -207,24 +253,51 @@ export const Vein = () => {
               />
             </div>
             <div>
-              <div className="font-medium">{state?.active && access(state.active)}</div>
+              <div className="break-words font-medium">{invitation.device.label} · {access(invitation.device)}</div>
               <div className="mt-1 text-xs text-neutral-400">{host.trim()} · UDP 4900</div>
             </div>
             <div className="max-w-sm text-xs text-neutral-400">{t('private')}</div>
-            <Button onClick={() => setInvitation('')}>{t('done')}</Button>
+            <details className="w-full max-w-sm">
+              <summary className="cursor-pointer">{t('copy')}</summary>
+              <Input readOnly value={invitation.link} onFocus={(e) => e.target.select()} aria-label={t('copy')} />
+            </details>
+            <Button onClick={() => { setLabel(''); void load(); }}>{t('done')}</Button>
           </div>
         ) : (
           config && (
             <>
               {state?.saved && (
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-neutral-700 bg-neutral-800/50 p-4">
-                  <div className="space-y-1">
-                    <div className="text-xs text-neutral-400">{t('current')}</div>
-                    <div>{state.active ? access(state.active) : t('expired')}</div>
+                <div className="space-y-3 rounded-lg border border-neutral-700 bg-neutral-800/50 p-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <span>{t('current')} · {state.devices.length}/32</span>
+                    <Button icon={<RefreshCwIcon size={14} />} aria-label={t('refresh')} onClick={load} disabled={busy} />
                   </div>
-                  <Button danger disabled={busy} onClick={() => confirm(true)}>
-                    {t('remove')}
-                  </Button>
+                  {state.devices.map((item) => (
+                    <div className="flex flex-wrap items-center justify-between gap-3" key={item.id}>
+                      <div className="max-w-full break-words">
+                        <div>{item.label} · {access(item)}</div>
+                        <div className="text-xs text-neutral-400">
+                          {!item.enabled ? t('inactive') : item.expires
+                            ? `${t('pending')} ${new Date(item.expires * 1000).toLocaleTimeString()}`
+                            : item.lastUsed ? `${t('lastUsed')} ${new Date(item.lastUsed * 1000).toLocaleString()}` : t('enabled')}
+                        </div>
+                      </div>
+                      <Button danger disabled={busy} onClick={() => confirmRemove(item)}>{t('remove')}</Button>
+                    </div>
+                  ))}
+                  {state.devices.length === 0 && <div>{t('expired')}</div>}
+                  <Button danger type="text" disabled={busy} onClick={() => confirmRemove()}>{t('removeAll')}</Button>
+                </div>
+              )}
+              {state?.saved && (
+                <div>
+                  <div className="flex items-center justify-between gap-3">
+                    <label htmlFor="vein-discovery">{t('discovery')}</label>
+                    <Switch id="vein-discovery" checked={state.discoverable}
+                      disabled={busy || (!state.discoverable && (!state.discoveryAvailable || !state.active))}
+                      onChange={() => change('discovery')} />
+                  </div>
+                  {!state.discoveryAvailable && <div className="text-xs text-neutral-400">{t('needMdns')}</div>}
                 </div>
               )}
               <div className="space-y-2">
@@ -244,6 +317,11 @@ export const Vein = () => {
                 )}
               </div>
               <div className="text-neutral-300">{t('intro')}</div>
+              <div className="space-y-2">
+                <label htmlFor="vein-device">{t('device')}</label>
+                <Input id="vein-device" autoComplete="off" maxLength={63} value={label}
+                  disabled={busy} onChange={(e) => setLabel(e.target.value)} />
+              </div>
               <div className="grid gap-4 md:grid-cols-2">
                 <div className="min-w-0 space-y-2">
                   <label htmlFor="vein-account">{t('account')}</label>
@@ -272,6 +350,11 @@ export const Vein = () => {
                   />
                 </div>
               </div>
+              <div className="flex items-center justify-between gap-3">
+                <label htmlFor="vein-view">{t('view')}</label>
+                <Switch id="vein-view" checked={viewOnly || !selected?.control}
+                  disabled={busy || !selected?.control} onChange={setViewOnly} />
+              </div>
               {config.revokeOnLogout && username === account.username && (
                 <div className="text-xs text-neutral-400">{t('logout')}</div>
               )}
@@ -290,11 +373,11 @@ export const Vein = () => {
                 <Button
                   type="primary"
                   loading={busy}
-                  disabled={!selected || !host.trim()}
-                  icon={state?.saved ? <RefreshCwIcon size={15} /> : <QrCodeIcon size={16} />}
-                  onClick={() => confirm(false)}
+                  disabled={!selected || !host.trim() || !label.trim()}
+                  icon={<QrCodeIcon size={16} />}
+                  onClick={() => change('pair')}
                 >
-                  {t(state?.saved ? 'replace' : 'generate')}
+                  {t('generate')}
                 </Button>
               </div>
             </>

@@ -6,6 +6,7 @@
 
 static HWND win;
 static UINT png, no_monitor;
+static uint32_t reading; // owned by the clipboard window thread
 typedef struct { uint32_t kind, len; uint8_t *data; } Clip;
 
 static bool open_clip(void) {
@@ -26,7 +27,7 @@ static IWICImagingFactory *wic(void) {
 static bool wanted(uint32_t kind, const uint8_t *d, size_t len) {
     if (!len || len > CLIP_MAX) return false;
     server_lock();
-    server_clip(kind, d, (uint32_t)len);
+    server_clip(reading, kind, d, (uint32_t)len);
     server_unlock();
     return true;
 }
@@ -88,9 +89,10 @@ static void take_bitmap(void) {
 }
 
 static void changed(void) {
-    if (WaitForSingleObject(win_on, 0) || GetClipboardOwner() == win || !open_clip()) return;
+    reading = server_clip_session();
+    if (!reading || GetClipboardOwner() == win || !open_clip()) return;
     // Password managers mark what must not leave this program.
-    if (!IsClipboardFormatAvailable(no_monitor)) {
+    if (no_monitor && !IsClipboardFormatAvailable(no_monitor)) {
         if (!take_text() && !take_png()) take_bitmap();
     }
     CloseClipboard();
@@ -162,12 +164,13 @@ static HGLOBAL dib(const Clip *c) {
     return g;
 }
 
-static void put(const Clip *c) {
+static void put(const Clip *c, uint32_t session) {
     HGLOBAL a = c->kind == CLIP_TEXT ? text(c) : dib(c), b = c->kind == CLIP_PNG ? global(c->data, c->len) : NULL;
     if ((a || b) && open_clip()) {
-        EmptyClipboard();
-        if (a && SetClipboardData(c->kind == CLIP_TEXT ? CF_UNICODETEXT : CF_DIB, a)) a = NULL;
-        if (b && SetClipboardData(png, b)) b = NULL;
+        if (session == server_clip_session() && EmptyClipboard()) {
+            if (a && SetClipboardData(c->kind == CLIP_TEXT ? CF_UNICODETEXT : CF_DIB, a)) a = NULL;
+            if (b && SetClipboardData(png, b)) b = NULL;
+        }
         CloseClipboard();
     }
     if (a) GlobalFree(a);
@@ -178,7 +181,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     if (m == WM_CLIPBOARDUPDATE) return changed(), 0;
     if (m == WM_APP) {
         Clip *c = (Clip *)lp;
-        put(c);
+        if (wp && wp == server_clip_session()) put(c, (uint32_t)wp);
         free(c->data), free(c);
         return 0;
     }
@@ -203,7 +206,7 @@ void clip_put(uint32_t kind, uint8_t *data, uint32_t len) {
     Clip *c = malloc(sizeof *c);
     if (!c) abort();
     *c = (Clip){kind, len, data};
-    if (!win || !PostMessageW(win, WM_APP, 0, (LPARAM)c)) free(data), free(c);
+    if (!win || !PostMessageW(win, WM_APP, server_clip_session(), (LPARAM)c)) free(data), free(c);
 }
 
 void clip_start(void) {

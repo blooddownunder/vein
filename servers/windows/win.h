@@ -23,6 +23,7 @@ void input_push(const WireEvent *e);
 void input_release(void);
 
 void sound_start(void);
+void discovery_start(int port, const wchar_t *listen);
 
 void clip_start(void);
 void clip_put(uint32_t kind, uint8_t *data, uint32_t len);

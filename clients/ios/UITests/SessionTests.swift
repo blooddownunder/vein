@@ -1,4 +1,6 @@
 import XCTest
+import Metal
+import UIKit
 
 /// Runs against the live VM. Set TEST_RUNNER_VEIN_KEY to its key.
 final class SessionTests: XCTestCase {
@@ -53,6 +55,122 @@ final class SessionTests: XCTestCase {
         sleep(2)
         shot("9-omarchy-menu")
         XCUIDevice.shared.orientation = .portrait
+    }
+
+    /// Run on a fresh simulator without a VM or any real device credentials.
+    func testManagedInvitation() {
+        let app = XCUIApplication()
+        app.launch()
+        // Pairing must fit even with the compact header in landscape. The
+        // system paste button may be disabled on a fresh simulator.
+        for orientation in [UIDeviceOrientation.landscapeLeft, .portrait] {
+            XCUIDevice.shared.orientation = orientation
+            var previous: CGRect?
+            for id in ["pair-scan", "pair-paste", "pair-nearby"] {
+                let action = app.descendants(matching: .any)[id]
+                XCTAssertTrue(action.waitForExistence(timeout: 8))
+                let frame = action.frame
+                XCTAssertFalse(frame.isEmpty)
+                XCTAssertTrue(app.frame.contains(frame))
+                if let previous { XCTAssertFalse(frame.intersects(previous)) }
+                previous = frame
+            }
+        }
+        let link = "vein://192.0.2.8:4910?name=Lab%20display&invite=\(String(repeating: "35", count: 32))&role=view"
+        scan(app, URL(string: link)!)
+        let alert = app.alerts["Add Lab display?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 8))
+        XCTAssertTrue(alert.staticTexts.matching(NSPredicate(format: "label CONTAINS 'View only' AND label CONTAINS '192.0.2.8:4910'")).firstMatch.exists)
+        alert.buttons["Cancel"].tap()
+        XCTAssertFalse(app.buttons["connection-Lab display"].exists)
+        scan(app, URL(string: link + "&role=control")!)
+        XCTAssertTrue(app.alerts["This code does not work"].waitForExistence(timeout: 8))
+        app.alerts.buttons["OK"].tap()
+    }
+
+    /// A separate Mac client controls the private display. Reconnect from
+    /// Keychain as a viewer, replace access and explicitly move control here.
+    func testSavedViewer() throws {
+        continueAfterFailure = false
+        let env = ProcessInfo.processInfo.environment
+        let url = try XCTUnwrap(env["VEIN_VIEWER_LINK"].flatMap { URL(string: $0) })
+        let control = try XCTUnwrap(env["VEIN_CONTROL_LINK"].flatMap { URL(string: $0) })
+        guard url.host == "127.0.0.1", control.host == url.host, control.port == url.port else {
+            return XCTFail("Expected two invitations for the same loopback display")
+        }
+        let app = XCUIApplication()
+        let metal = MTLCreateSystemDefaultDevice() != nil
+        let viewers = app.descendants(matching: .any)["view-only"]
+        let saved = app.buttons.matching(identifier: "connection-Simulator display")
+        func reopen() {
+            app.terminate()
+            app.launch()
+            XCTAssertTrue(saved.firstMatch.waitForExistence(timeout: 8))
+            XCTAssertEqual(saved.count, 1)
+            saved.firstMatch.tap()
+        }
+        func disconnect(guest: Bool) {
+            if metal { app.buttons["More"].tap() }
+            let close = button(app, "Disconnect")
+            XCTAssertTrue(close.waitForExistence(timeout: 8))
+            if guest { XCTAssertFalse(app.buttons["Request control"].exists) }
+            close.tap()
+            XCTAssertTrue(saved.firstMatch.waitForExistence(timeout: 8))
+            XCTAssertEqual(saved.count, 1)
+        }
+        app.launch()
+        scan(app, url)
+        let alert = app.alerts["Add Simulator display?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 8))
+        alert.buttons["Add and connect"].tap()
+        for first in [true, false] {
+            if !first { reopen() }
+            // A virtual Mac may have no Metal device. Authentication and
+            // saved access still have to work on those hosts.
+            if metal {
+                if first {
+                    XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 15), "Missing viewer gesture help")
+                    app.buttons["Done"].tap()
+                }
+                XCTAssertTrue(app.buttons["More"].waitForExistence(timeout: 15), "Missing first picture")
+            }
+            XCTAssertTrue(viewers.waitForExistence(timeout: 15))
+            XCTAssertFalse(app.buttons["Show keyboard"].exists)
+            XCTAssertFalse(app.buttons["Paste"].exists)
+            disconnect(guest: true)
+        }
+
+        scan(app, control)
+        let replace = app.alerts["Replace the key of Simulator display?"]
+        XCTAssertTrue(replace.waitForExistence(timeout: 8))
+        XCTAssertTrue(replace.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Remote control'")).firstMatch.exists)
+        replace.buttons["Replace and connect"].tap()
+        let take = button(app, "Take over")
+        XCTAssertTrue(take.waitForExistence(timeout: 15), "The Mac should still have control")
+        if metal {
+            button(app, "View only").tap()
+            XCTAssertTrue(viewers.waitForExistence(timeout: 15))
+            XCTAssertTrue(app.buttons["More"].waitForExistence(timeout: 15))
+            app.buttons["More"].tap()
+            app.buttons["Request control"].tap()
+            XCTAssertTrue(take.waitForExistence(timeout: 15), "Requesting control displaced the Mac")
+        }
+        take.tap()
+        for first in [true, false] {
+            if !first { reopen() }
+            if metal {
+                if first {
+                    XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 15), "Missing controller gesture help")
+                    app.buttons["Done"].tap()
+                }
+                XCTAssertTrue(app.buttons["Show keyboard"].waitForExistence(timeout: 15))
+            } else {
+                XCTAssertTrue(button(app, "Disconnect").waitForExistence(timeout: 15))
+            }
+            XCTAssertFalse(viewers.exists)
+            disconnect(guest: false)
+        }
+        app.terminate()
     }
 
     /// Links as the code on a computer has them. Needs no server.

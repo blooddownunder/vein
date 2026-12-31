@@ -1,12 +1,23 @@
 #!/usr/bin/python3
 """Gives VMs on this host a Vein display. Works with Proxmox VE and libvirt."""
 import argparse, glob, io, json, os, re, shlex, shutil, socket, subprocess, sys, time, urllib.parse
+import contextlib
+import fcntl
+import stat
 import xml.etree.ElementTree as ET
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+HERE = Path(__file__).resolve()
+sys.path.insert(0, "/usr/lib/vein" if HERE.parent == Path("/usr/bin") else str(HERE.parents[3] / "tools"))
+import vein_support as support
 
 VERSION = "@VERSION@"
 ETC, STATE, RUN = "/etc/vein", "/var/lib/vein", "/run/vein"
 QEMU_NS = "http://libvirt.org/schemas/domain/qemu/1.0"
 FIRST_PORT = 4900
+VEIND = "/usr/lib/vein/veind"
+PRIVATE = "/var/lib/private"
 
 
 class Stop(Exception):
@@ -34,6 +45,20 @@ def write(path, text, mode=0o600):
 def conf_path(vm): return f"{ETC}/{vm}.conf"
 def key_path(vm): return f"{ETC}/{vm}.key"
 def state_path(vm): return f"{STATE}/{vm}.json"
+def pair_path(vm): return f"{PRIVATE}/vein-pairs-{vm}"
+
+
+def ensure_pairs(vm):
+    """Create the same private state directory as systemd, even before boot.
+
+    DynamicUser takes ownership when the socket activates the display. While
+    it runs, veind preserves the directory's owner on each atomic update.
+    """
+    for d in (Path(PRIVATE), Path(pair_path(vm))):
+        d.mkdir(mode=0o700, exist_ok=True)
+        st = d.lstat()
+        if not stat.S_ISDIR(st.st_mode) or st.st_mode & 0o077 or (str(d) == PRIVATE and st.st_uid != os.geteuid()):
+            raise Stop(f"expected a private directory: {d}")
 
 
 def conf_read(vm):
@@ -70,12 +95,19 @@ def free_port():
     for port in range(FIRST_PORT, FIRST_PORT + 1000):
         if str(port) in taken:
             continue
-        with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as s:
-            try:
-                s.bind(("::", port))
-                return port
-            except OSError:
-                continue
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.bind(("0.0.0.0", port))
+            if socket.has_ipv6:
+                try:
+                    v6 = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+                except OSError:
+                    return port
+                with v6:
+                    v6.bind(("::", port))
+            return port
+        except OSError:
+            continue
     raise Stop("no free UDP port")
 
 
@@ -102,6 +134,22 @@ def forget(vm):
     for p in (conf_path(vm), key_path(vm), state_path(vm)):
         if os.path.exists(p):
             os.unlink(p)
+    # Hold veind's store lock through removal. On a live detach the display
+    # process stays up for QEMU and can still be finishing an enrollment.
+    d = Path(pair_path(vm))
+    if d.is_dir() and not d.is_symlink():
+        fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            for name in ("devices.db", "devices.tmp", "status", "status.tmp"):
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(name, dir_fd=fd)
+            d.rmdir()
+        finally:
+            os.close(fd)
+    link = Path(PRIVATE).parent / d.name
+    if link.is_symlink() and link.resolve() == d:
+        link.unlink()
     if os.path.isdir(f"{RUN}/{vm}") and not os.listdir(f"{RUN}/{vm}"):
         os.rmdir(f"{RUN}/{vm}")
 
@@ -120,15 +168,21 @@ def devices(vm, windows, emulator="/usr/bin/qemu-system-x86_64"):
     if not {"vhost-user-gpu-pci", "vhost-user-input-pci"} <= has:
         raise Stop("this QEMU cannot use an outside graphics card (vhost-user-gpu). Vein needs QEMU 8.2 or newer")
     card = (conf_read(vm) or {}).get("SOUND", "auto")
+    hda = card == "hda" or card == "auto" and (windows or "vhost-user-snd-pci" not in has)
+    if not hda and "vhost-user-snd-pci" not in has:
+        raise Stop("this QEMU has no virtio sound card. Use --sound hda")
+    return device_args(vm, hda)
+
+
+def device_args(vm, hda):
+    """Keep the generated options available for detach after a QEMU upgrade."""
     a, dev = [], lambda driver, **o: ["-device", json.dumps({"driver": driver, **o}, separators=(",", ":"))]
     # QEMU picks the slots. It takes devices in this JSON form after all others, so ours never sit where another belongs.
     parts = [("gpu", "vhost-user-gpu-pci"), ("keyboard", "vhost-user-input-pci"), ("tablet", "vhost-user-input-pci")]
-    if card == "hda" or card == "auto" and (windows or "vhost-user-snd-pci" not in has):
+    if hda:
         # Windows has no driver for virtio sound, and QEMU before 9.0 has no such card.
         a += ["-audiodev", f"wav,id=vein-wave,path={RUN}/{vm}/wave.fifo,timer-period=5000,out.frequency=48000,out.channels=2,out.format=s16",
               *dev("ich9-intel-hda", id="vein-hda"), *dev("hda-output", id="vein-hda-out", bus="vein-hda.0", audiodev="vein-wave")]
-    elif "vhost-user-snd-pci" not in has:
-        raise Stop("this QEMU has no virtio sound card. Use --sound hda")
     else:
         parts.append(("sound", "vhost-user-snd-pci"))
     for name, driver in parts:
@@ -304,15 +358,29 @@ class Libvirt:
         """Takes our options out of the VM's own ones. Returns whether there were any."""
         line = root.find(f"{{{QEMU_NS}}}commandline")
         if line is None: return False
-        args, found, i = [x for x in line if x.tag == f"{{{QEMU_NS}}}arg"], False, 0
+        args = line.findall(f"{{{QEMU_NS}}}arg")
+        # A user-supplied disk path, label or custom device can also contain
+        # "vein-". Only a display socket identifies an attachment. Match
+        # exact option/value pairs for that VM, including either sound card.
+        owned = set()
+        for flag, value in zip(args, args[1:]):
+            if flag.get("value") != "-chardev":
+                continue
+            match = re.fullmatch(rf"socket,id=vein-gpu,path={re.escape(RUN)}/([^/]+)/gpu\.sock", value.get("value", ""))
+            if match:
+                for hda in (False, True):
+                    words = device_args(match[1], hda)
+                    owned.update(zip(words[::2], words[1::2]))
+        if not owned:
+            return False
+        i = 0
         while i + 1 < len(args):
-            if RUN + "/" in args[i + 1].get("value", "") or "vein-" in args[i + 1].get("value", ""):
-                found = True
+            if (args[i].get("value"), args[i + 1].get("value")) in owned:
                 line.remove(args[i]); line.remove(args[i + 1])
                 i += 1
             i += 1
         if not len(line): root.remove(line)
-        return found
+        return True
 
     @staticmethod
     def windows(root):
@@ -420,43 +488,137 @@ def host():
 # ---------------------------------------------------------------------------
 # Commands
 
-def address():
-    """The address that this host reaches others from."""
-    for family, to in ((socket.AF_INET, "192.0.2.1"), (socket.AF_INET6, "2001:db8::1")):
-        with socket.socket(family, socket.SOCK_DGRAM) as s:
-            try:
-                s.connect((to, 9))  # sends nothing
-                return s.getsockname()[0]
-            except OSError: pass
-    return socket.gethostname()
+address = support.address
+
+
+def network_options(options):
+    """Read the address and DNS-SD setting even for a display awaiting its first boot."""
+    words = iter(shlex.split(options))
+    listen, discovery, other = None, None, []
+    for word in words:
+        key, eq, value = word.partition("=")
+        if key not in ("--listen", "--discoverable"):
+            other.append(word)
+            continue
+        if not eq:
+            value = next(words, "")
+        if not value or value.startswith("--"):
+            raise Stop(f"missing value for {key}")
+        if key == "--listen":
+            listen = str(support.ip_address(value))
+        else:
+            discovery = value
+    return listen, discovery, other
 
 
 def tell_how(h, vm):
-    print(f"connect to {address()} port {conf_read(vm)['PORT']}; `vein key {vm}` prints the key, and `vein key {vm} --qr` shows it for a phone")
+    config = conf_read(vm)
+    listen, _, _ = network_options(config.get("OPTIONS", ""))
+    at = address(listen)
+    print(f"connect to {at} port {config['PORT']}; `vein pair {vm} --device Phone` invites one device")
 
 
-def attach(o):
+def manage(o):
+    h = host()
+    vm = h.resolve(o.vm)
+    c = conf_read(vm)
+    if c is None:
+        raise Stop(f"VM {vm} has no Vein display. Run: vein setup {vm}")
+    d = pair_path(vm)
+    service = f"vein@{vm}.service"
+    info = support.active(service, d)
+    if o.cmd == "doctor":
+        listen, discovery, _ = network_options(c.get("OPTIONS", ""))
+        on = h.vms().get(vm, ("", False))[1]
+        socket_ok = subprocess.run(["systemctl", "is-active", "-q", f"vein@{vm}.socket"]).returncode == 0
+        report = dict(host=h.name, vm=vm, running=on, socket=socket_ok, installed=VERSION, active=info,
+                      port=c["PORT"], mode=c["MODE"], listen=listen or "*", discovery=bool(discovery))
+        advice = []
+        if not socket_ok:
+            advice.append(f"Check systemctl status vein@{vm}.socket")
+        if not on:
+            advice.append("Start the VM to use its display. Invitations issued while off expire in five minutes.")
+        elif (not info or info.get("version") != VERSION or str(info.get("port")) != c["PORT"]
+              or info.get("mode") != c["MODE"] or info.get("listen", "*") != report["listen"]
+              or (info.get("publisher", "off") != "off") != report["discovery"]):
+            advice.append("Changes pending. Fully shut down and start the VM. Do not restart veind on a live VM.")
+        if info and "port" in info:
+            advice.append(f"Allow UDP {info['port']} from your trusted LAN to this host. Check node and datacenter firewall rules.")
+            if info.get("publisher") == "unavailable":
+                advice.append("Discovery failed. Install avahi-utils and start avahi-daemon before the next full VM start. Pairing still works.")
+        if o.json:
+            print(json.dumps({**report, "advice": advice}))
+        else:
+            for k, v in report.items(): print(f"{k:14} {v}")
+            for line in advice: print("•", line)
+        return int(not socket_ok or not on or not info or "port" not in info)
+    if o.cmd in ("pair", "setup"):
+        if info and "port" not in info:
+            raise Stop(f"An older display is running. {h.restart} Then run: vein pair {vm}")
+        ensure_pairs(vm)
+        if not info:
+            print(f"Start the VM within 5 minutes, or run `vein pair {vm}` for another code after startup.", file=sys.stderr)
+        name = h.vms().get(vm, ("", False))[0] or f"VM {vm}"
+        listen = info.get("listen") if info else network_options(c.get("OPTIONS", ""))[0]
+        support.invite(VEIND, ["--devices", d], name, info["port"] if info else c["PORT"], o, listen)
+        return
+    ensure_pairs(vm)
+    if o.cmd == "revoke" and info and "version" not in info:
+        raise Stop("An older display is running. Fully shut down the VM before revoking access.")
+    subprocess.run([VEIND, "--devices", d, "--", o.cmd, *([o.id] if o.cmd == "revoke" else [])], check=True)
+
+
+def configure(o):
     h = host()
     vm = h.resolve(o.vm)
     if o.port is not None and not 1 <= o.port <= 65535: raise Stop("the port must be 1 to 65535")
-    if o.mode and not re.fullmatch(r"\d{3,4}x\d{3,4}@\d{1,3}", o.mode): raise Stop("write the mode as 2560x1440@120")
+    if o.mode:
+        m = re.fullmatch(r"(\d{3,4})x(\d{3,4})@(\d{1,4})", o.mode)
+        if not m or not (640 <= int(m[1]) <= 8192 and 480 <= int(m[2]) <= 8192 and 1 <= int(m[3]) <= 1000):
+            raise Stop("write the mode as 2560x1440@120 (640x480 to 8192x8192, 1 to 1000 Hz)")
+    previous = conf_read(vm)
+    options = o.options if o.options is not None else (previous or {}).get("OPTIONS", "")
+    if "\n" in options or "\r" in options:
+        raise Stop("put display options on one line")
+    listen, discovery, other = network_options(options)
+    if o.discoverable is not None or o.listen:
+        if o.listen or listen:
+            other += ["--listen", o.listen or listen]
+        if o.discoverable or (o.discoverable is None and discovery):
+            other += ["--discoverable", discovery or f"Vein-{vm}"[:63]]
+        o.options = shlex.join(other)
     for v in known():
         if o.port and v != vm and conf_read(v).get("PORT") == str(o.port): raise Stop(f"VM {v} has port {o.port}")
     fresh = not h.has(vm)
-    prepare(vm, o.port, o.mode, o.sound, o.options)
     try:
+        prepare(vm, o.port, o.mode, o.sound, o.options)
         h.attach(vm, fresh)
     except BaseException:
-        if fresh: forget(vm)
+        if fresh and previous is None: forget(vm)
+        elif previous:
+            conf_write(vm, previous["PORT"], previous["MODE"], previous.get("SOUND", "auto"), previous.get("OPTIONS", ""))
         raise
     print(f"VM {vm} has a Vein display" + ("" if fresh else ", with the new settings"))
     if h.vms().get(vm, ("", False))[1]: print("It is running. " + h.restart)
     tell_how(h, vm)
+    return vm
+
+
+def attach(o):
+    with contextlib.redirect_stdout(sys.stderr if o.cmd == "setup" and o.link else sys.stdout):
+        vm = configure(o)
+    if o.cmd == "setup" and not o.no_pair:
+        info = support.active(f"vein@{vm}.service", pair_path(vm))
+        if info and "port" not in info:
+            print(f"After the next full start: vein pair {vm} --device Phone", file=sys.stderr)
+            return 1 if o.link else 0
+        return manage(o)
 
 
 def detach(o):
-    h = host()
     if bool(o.vm) == o.all: raise Stop("name a VM, or use --all")
+    if o.all and not known(): return
+    h = host()
     vms = [v for v in known() if v in h.vms()] if o.all else [h.resolve(o.vm)]
     for vm in vms:
         if not h.has(vm) and conf_read(vm) is None: raise Stop(f"VM {vm} has no Vein display")
@@ -469,6 +631,8 @@ def detach(o):
 def key(o):
     vm = host().resolve(o.vm)
     if conf_read(vm) is None: raise Stop(f"VM {vm} has no Vein display. Run: vein attach {vm}")
+    if os.path.isdir(pair_path(vm)) and not re.search(r"^legacy\s", run(VEIND, "--devices", pair_path(vm), "devices"), re.M):
+        raise Stop(f"Shared key disabled. Run: vein pair {vm}")
     if o.new:
         new_key(vm)
         print("New key. It counts from the next start of the VM; until then the old one works.", file=sys.stderr)
@@ -477,7 +641,8 @@ def key(o):
         print(text)
         return
     name = host().vms().get(vm, ("", False))[0] or f"VM {vm}"
-    at = address()
+    listen, _, _ = network_options(conf_read(vm).get("OPTIONS", ""))
+    at = address(listen)
     link = f"vein://{'[' + at + ']' if ':' in at else at}:{conf_read(vm)['PORT']}?name={urllib.parse.quote(name, safe='')}&key={text}"
     print(run("/usr/lib/vein/veind", "--qr", text=link), end="")
     print(f"{name} at {at} port {conf_read(vm)['PORT']}. Point the camera of your iPhone at the code: Vein opens and adds this VM.\n"
@@ -510,12 +675,18 @@ def main():
     p = argparse.ArgumentParser(prog="vein", description=__doc__)
     p.add_argument("--version", action="version", version=VERSION)
     sub = p.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
-    a = sub.add_parser("attach", help="give a VM a Vein display, or change its settings")
+    a = sub.add_parser("attach", aliases=["setup"], help="give a VM a Vein display, or change its settings")
     a.add_argument("vm", metavar="VM", help="number on Proxmox, name with libvirt")
     a.add_argument("--port", type=int, help="UDP port for clients (default: the first free one from 4900)")
     a.add_argument("--mode", help="size and frame rate, such as 2560x1440@120 (default 1920x1080@120)")
     a.add_argument("--sound", choices=("auto", "hda", "virtio"), help="sound card: hda works in every guest, virtio has less delay (default: by the guest's system)")
     a.add_argument("--options", metavar="'...'", help="more options for the display server; see /usr/lib/vein/veind --help")
+    a.add_argument("--listen", type=support.listen_address, help="bind to a host IP at the next full VM start")
+    publication = a.add_mutually_exclusive_group()
+    publication.add_argument("--discoverable", action="store_true", default=None, help="advertise on the LAN at the next full VM start")
+    publication.add_argument("--no-discovery", dest="discoverable", action="store_false", help="stop advertising at the next full VM start")
+    a.add_argument("--no-pair", action="store_true", help="set up the display without issuing an invitation")
+    support.pair_options(a)
     a.set_defaults(go=attach)
     a = sub.add_parser("detach", help="give a VM its old display back")
     a.add_argument("vm", metavar="VM", nargs="?")
@@ -526,17 +697,27 @@ def main():
     a.add_argument("--new", action="store_true", help="make a new key; the old one stops working")
     a.add_argument("--qr", action="store_true", help="show a code that a phone can scan")
     a.set_defaults(go=key)
+    for cmd, help_text in (("pair", "invite one phone or laptop"), ("devices", "show paired devices and invitations"),
+                           ("revoke", "remove a device, invitation or shared key"), ("doctor", "diagnose the running display")):
+        a = sub.add_parser(cmd, help=help_text)
+        a.add_argument("vm", metavar="VM")
+        if cmd == "pair": support.pair_options(a)
+        if cmd == "revoke": a.add_argument("id", help="device ID or legacy")
+        if cmd == "doctor": a.add_argument("--json", action="store_true")
+        a.set_defaults(go=manage)
+    sub.add_parser("update", help="check for updates without restarting VMs").set_defaults(
+        go=lambda _: support.update(VERSION, "Install the new .deb; running displays update after a full VM shutdown and start."))
     sub.add_parser("list", help="show the VMs with a Vein display").set_defaults(go=listing)
     sub.add_parser("sync").set_defaults(go=sync)  # for vein-sync.service
     o = p.parse_args()
     try:
         if os.geteuid(): raise Stop("run it as root")
-        o.go(o)
-    except Stop as e:
+        return o.go(o)
+    except (Stop, OSError, ValueError, KeyError, subprocess.CalledProcessError) as e:
         sys.exit(f"vein: {e}")
     except KeyboardInterrupt:
         sys.exit(130)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

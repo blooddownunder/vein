@@ -18,25 +18,43 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// Never serialize a Pairing into a status response. The long-lived secret
-// goes only to the administrator who explicitly requested a new invitation.
+// Only the POST response can contain a single-use invitation.
 type access struct {
 	User    string `json:"user"`
 	Control bool   `json:"control"`
 }
 
 type status struct {
-	Revision string  `json:"revision"`
-	Saved    bool    `json:"saved"`
-	Active   *access `json:"active,omitempty"`
+	Revision           string       `json:"revision"`
+	Saved              bool         `json:"saved"`
+	Active             *access      `json:"active,omitempty"`
+	Devices            []deviceInfo `json:"devices"`
+	Version            string       `json:"version"`
+	Discoverable       bool         `json:"discoverable"`
+	DiscoveryAvailable bool         `json:"discoveryAvailable"`
+}
+
+type deviceInfo struct {
+	access
+	ID       string `json:"id"`
+	Label    string `json:"label"`
+	Expires  int64  `json:"expires"`
+	LastUsed int64  `json:"lastUsed"`
+	Enabled  bool   `json:"enabled"`
 }
 
 func (m *Manager) status() status {
 	_, err := os.Lstat(m.path)
-	s := status{Revision: m.revision, Saved: !errors.Is(err, os.ErrNotExist)}
-	if m.running() && m.live.pairing.Authorized(m.path, m.store) {
-		p := m.live.pairing
-		s.Active = &access{p.User, p.Control}
+	s := status{Revision: m.revision, Saved: !errors.Is(err, os.ErrNotExist), Devices: []deviceInfo{}, Version: release}
+	s.DiscoveryAvailable, s.Discoverable = m.discovery()
+	devices, _ := loadDevices(m.path)
+	for _, p := range devices {
+		a := access{p.User, p.Control}
+		ok := m.running() && p.permitted(m.store)
+		if ok {
+			s.Active = &a
+		}
+		s.Devices = append(s.Devices, deviceInfo{a, p.ID, p.Label, p.Expires, p.LastUsed, ok})
 	}
 	return s
 }
@@ -91,6 +109,7 @@ func (m *Manager) Register(r *gin.Engine, device audioDevice) {
 	api.POST("/pairing", m.changePairing)
 	api.DELETE("/pairing", m.changePairing)
 	api.POST("/audio", func(c *gin.Context) { m.changeAudio(c, device) })
+	api.POST("/discovery", m.changeDiscovery)
 }
 
 func (m *Manager) getPairing(c *gin.Context, device audioDevice) {
@@ -154,6 +173,9 @@ func (m *Manager) changePairing(c *gin.Context) {
 		User     string `json:"user"`
 		Host     string `json:"host"`
 		Control  *bool  `json:"control"`
+		ID       string `json:"id"`
+		Label    string `json:"label"`
+		ViewOnly bool   `json:"viewOnly"`
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1024)
 	if c.ShouldBindJSON(&req) != nil || req.Revision == "" {
@@ -168,16 +190,26 @@ func (m *Manager) changePairing(c *gin.Context) {
 		return
 	}
 	if c.Request.Method == http.MethodDelete {
-		if err := os.Remove(m.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		var err error
+		if req.ID != "" {
+			err = revoke(m.path, req.ID)
+		} else {
+			err = resetDevices(m.path)
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			rsp.ErrRsp(c, -1, "Could not remove pairing")
 			return
 		}
-		m.stop()
+		m.refresh()
+		if list, _ := loadDevices(m.path); len(list) == 0 {
+			m.stop()
+			_ = m.setDiscovery(false)
+		}
 		m.revision = rand.Text()
 		rsp.OkRspWithData(c, gin.H{"state": m.status()})
 		return
 	}
-	p, key, err := newPairing(m.store, req.User, req.Host)
+	p, _, err := newPairing(m.store, req.User, req.Host)
 	if errors.Is(err, errAddress) {
 		rsp.ErrRsp(c, -5, errAddress.Error())
 		return
@@ -186,14 +218,24 @@ func (m *Manager) changePairing(c *gin.Context) {
 		rsp.ErrRsp(c, -6, "Account or console permissions changed. Refresh and try again")
 		return
 	}
-	if err := m.activate(p, key, true); err != nil {
+	if req.Label != "" {
+		p.Label = req.Label
+	}
+	if !labelOK(p.Label) {
+		rsp.ErrRsp(c, -10, "Use a device name of 1–63 bytes")
+		return
+	}
+	p.Control = p.Control && !req.ViewOnly
+	if err := m.activate(&p); err != nil {
 		if errors.Is(err, errListener) {
 			rsp.ErrRsp(c, -7, "Could not start Vein on UDP port "+Port)
+		} else if errors.Is(err, errFull) {
+			rsp.ErrRsp(c, -11, errFull.Error())
 		} else {
 			rsp.ErrRsp(c, -1, "Could not save pairing")
 		}
 		return
 	}
 	m.revision = rand.Text()
-	rsp.OkRspWithData(c, gin.H{"state": m.status(), "invitation": p.invitation(req.Host)})
+	rsp.OkRspWithData(c, gin.H{"state": m.status(), "invitation": p.invitation(req.Host), "deviceId": p.ID})
 }

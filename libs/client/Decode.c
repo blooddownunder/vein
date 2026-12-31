@@ -89,7 +89,7 @@ static bool start(Decoder *d, const uint8_t *data, size_t len) {
     return true;
 }
 
-bool decoder_push(Decoder *d, uint32_t picture, bool key, const uint8_t *data, size_t len) {
+bool decoder_push(Decoder *d, uint32_t ticket, bool key, const uint8_t *data, size_t len) {
     if (key && !start(d, data, len)) return false;
     if (!d->session) return false;
     // Annex B start codes become lengths. Parameter sets are in the format.
@@ -113,7 +113,7 @@ bool decoder_push(Decoder *d, uint32_t picture, bool key, const uint8_t *data, s
         return false;
     }
     OSStatus s = CMSampleBufferCreateReady(NULL, block, d->format, 1, 0, NULL, 1, &out, &sample);
-    if (!s) s = VTDecompressionSessionDecodeFrame(d->session, sample, kVTDecodeFrame_EnableAsynchronousDecompression | kVTDecodeFrame_1xRealTimePlayback, (void *)(uintptr_t)picture, NULL);
+    if (!s) s = VTDecompressionSessionDecodeFrame(d->session, sample, kVTDecodeFrame_EnableAsynchronousDecompression | kVTDecodeFrame_1xRealTimePlayback, (void *)(uintptr_t)ticket, NULL);
     if (sample) CFRelease(sample);
     CFRelease(block);
     // iOS takes the hardware away in the background. The next key picture starts over.

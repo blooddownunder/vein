@@ -1,0 +1,121 @@
+name: Release
+run-name: ${{ inputs.action }} Vein v${{ inputs.version }}
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: Create a draft or publish the reviewed files
+        type: choice
+        options: [draft, publish]
+        default: draft
+        required: true
+      version:
+        description: VERSION without the v prefix
+        type: string
+        required: true
+      commit:
+        description: Reviewed 40-character main commit
+        type: string
+        required: true
+      approval:
+        description: For publication only, SHA-256 of the reviewed SHA256SUMS.txt
+        type: string
+        default: ''
+permissions: { contents: read }
+concurrency:
+  group: vein-release
+  cancel-in-progress: false
+env:
+  RELEASE_ACTION: ${{ inputs.action }}
+  RELEASE_APPROVAL: ${{ inputs.approval }}
+  EXPECTED_COMMIT: ${{ inputs.commit }}
+  EXPECTED_VERSION: ${{ inputs.version }}
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    if: github.repository == 'blooddownunder/vein' && github.ref == 'refs/heads/main'
+    # GitHub only includes drafts in the list for users with push access.
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+      - run: python3 tools/remote_release.py preflight
+        env:
+          GH_TOKEN: ${{ github.token }}
+  build:
+    needs: preflight
+    if: inputs.action == 'draft'
+    uses: ./.github/workflows/build.yml
+    with: { distribution: true }
+  nanokvm:
+    needs: preflight
+    if: inputs.action == 'draft'
+    uses: ./.github/workflows/nanokvm.yml
+  hdmi:
+    needs: [build, nanokvm]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with: { name: deliver-linux, path: build/hdmi }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with: { name: deliver-nanokvm, path: build/hdmi }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with: { go-version: '1.25.x', cache: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with: { node-version: '24' }
+      - run: tools/blood.sh "$RUNNER_TEMP/blood"
+      - name: Decode NanoKVM video in the packaged Linux viewer
+        env:
+          BLOOD_TOOLCHAIN: local
+          BLOOD_JOBS: '4'
+        run: |
+          npm install --ignore-scripts --no-fund --no-audit --prefix "$RUNNER_TEMP/browser" playwright-core@1.66.1
+          export NODE_PATH="$RUNNER_TEMP/browser/node_modules"
+          node "$NODE_PATH/playwright-core/cli.js" install --with-deps webkit
+          sudo apt-get install -y --no-install-recommends clang ffmpeg gstreamer1.0-libav gstreamer1.0-plugins-bad
+          tests/hdmi/run.sh build/hdmi
+  draft:
+    needs: hdmi
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: deliver-*
+          merge-multiple: true
+          path: build/public
+      - run: python3 tools/artifacts.py prepare build/public --commit "$GITHUB_SHA"
+      - name: Sign provenance for every package, the manifest and checksums
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: 'build/public/*'
+          create-storage-record: false
+      - name: Create the draft, download every asset again and verify signatures
+        run: python3 tools/remote_release.py draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+  publish:
+    needs: preflight
+    if: inputs.action == 'publish'
+    environment: publication
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      attestations: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+      - name: Reverify and publish only the approved draft
+        run: python3 tools/remote_release.py publish
+        env:
+          GH_TOKEN: ${{ github.token }}

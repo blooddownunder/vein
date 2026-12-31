@@ -142,16 +142,18 @@ static void *run(void *arg) {
         win_follow_desktop();
         for (;;) {
             pthread_mutex_lock(&I.mu);
-            bool any = I.head != I.tail, release = !any && I.release;
+            bool release = I.release, any = !release && I.head != I.tail;
             WireEvent e = {0};
             if (any) e = I.wait[I.head++ % WAIT];
             if (release) I.release = false;
             pthread_mutex_unlock(&I.mu);
             if (any) take(&e);
             if (release) {
+                I.move = false;
                 for (uint16_t c = 0; c < 261; c++)
                     if (I.held[c]) press(c < 256 ? c : (uint16_t)(0x110 + c - 256), false);
                 I.fine = false;
+                flush();
             }
             if (!any && !release) break;
         }
@@ -170,13 +172,14 @@ static void *run(void *arg) {
 void input_push(const WireEvent *e) {
     pthread_mutex_lock(&I.mu);
     if (I.tail - I.head < WAIT) I.wait[I.tail++ % WAIT] = *e;
-    else if (e->type == KEY && !e->value) I.release = true; // never lose the end of a press
+    else if (e->type == KEY && !e->value) I.head = I.tail, I.release = true; // never lose the end of a press
     pthread_mutex_unlock(&I.mu);
     if (e->type == SYN) SetEvent(I.go);
 }
 
 void input_release(void) {
     pthread_mutex_lock(&I.mu);
+    I.head = I.tail;
     I.release = true;
     pthread_mutex_unlock(&I.mu);
     SetEvent(I.go);

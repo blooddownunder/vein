@@ -6,7 +6,12 @@
 
 typedef struct VeinClient VeinClient;
 
-typedef enum { VEIN_CONNECTING = 0, VEIN_CONNECTED = 1, VEIN_FAILED = 2, VEIN_LOST = 3 } VeinState;
+typedef enum {
+    VEIN_CONNECTING = 0, VEIN_CONNECTED, VEIN_FAILED, VEIN_LOST, VEIN_BUSY,
+    VEIN_MOVED, VEIN_REVOKED, VEIN_FULL, VEIN_INCOMPATIBLE
+} VeinState;
+typedef enum { VEIN_CONNECT, VEIN_WATCH, VEIN_TAKE_OVER } VeinIntent;
+typedef enum { VEIN_WAITING, VEIN_ADDRESS, VEIN_NETWORK, VEIN_NO_REPLY, VEIN_UNVERIFIED } VeinProblem;
 
 // The screen is exact pixels, with video on top of the tiles that `video_tiles` marks.
 typedef struct {
@@ -31,16 +36,31 @@ typedef struct {
 } VeinStats;
 
 VeinClient *vein_open(const char *host, uint16_t port, const uint8_t key[32], bool sound, bool clipboard);
-// Returns at once. The client's thread says goodbye and frees everything; do not use `c` again.
+// For a new invitation, persist a random new device key before calling. Keep
+// both until vein_claimed is true, including across a lost first response.
+VeinClient *vein_open_device(const char *host, uint16_t port, const uint8_t key[32], const uint8_t *invite,
+                             VeinIntent intent, bool sound, bool clipboard);
+bool vein_claimed(VeinClient *c);
+bool vein_read_only(VeinClient *c);
+void vein_server_version(VeinClient *c, char *out, size_t size);
+// Sends a best-effort goodbye without waiting for the receive thread to
+// finish. The thread retries and frees everything; do not use `c` again.
 void vein_close(VeinClient *c);
 VeinState vein_state(VeinClient *c);
+VeinProblem vein_problem(VeinClient *c);
 VeinStats vein_stats(VeinClient *c);
 
-// Returns true with the frame locked when there is something new to draw. Then call vein_frame_end.
+// False at startup and after a mode change until real pixels arrive.
+bool vein_has_picture(VeinClient *c);
+// Returns true with the frame locked when there is something new to draw.
+// Unlock with vein_frame_end after copying it, or vein_frame_retry on failure.
 bool vein_frame_begin(VeinClient *c, VeinFrame *out);
 void vein_frame_end(VeinClient *c);
+void vein_frame_retry(VeinClient *c);
 // Returns true when the pointer image changed. `bgra` holds 64 * 64 * 4 bytes.
 bool vein_cursor(VeinClient *c, uint8_t *bgra, int *hot_x, int *hot_y, bool *visible);
+// Observers follow the host's pointer, in guest pixels, independently of their own.
+bool vein_cursor_position(VeinClient *c, int32_t *x, int32_t *y);
 
 // Fills `frames` frames of 48 kHz sound. For the sound hardware's thread: it does not block.
 void vein_sound(VeinClient *c, float *left, float *right, uint32_t frames);

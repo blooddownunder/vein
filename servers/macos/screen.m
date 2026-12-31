@@ -16,6 +16,11 @@ static struct {
     Taker *taker;
     SCStream *stream;
     bool on, starting, whole;
+    uint32_t attempt;
+    // Only on sound_q: callbacks from a stopped stream can still arrive.
+    SCStream *audioStream;
+    uint32_t generation, have;
+    int16_t pcm[AUDIO_FRAMES * 2];
     CVPixelBufferRef front; // the server reads this one
     CGDirectDisplayID display, wanted;
     size_t w, h;
@@ -45,6 +50,8 @@ static void drop_front(void) {
 }
 
 static void stop(void) {
+    C.attempt++;
+    C.starting = false;
     if (C.tick) {
         dispatch_source_cancel(C.tick);
         dispatch_source_cancel(C.pointerTick);
@@ -52,6 +59,11 @@ static void stop(void) {
     }
     SCStream *s = C.stream;
     C.stream = nil;
+    dispatch_async(C.sound_q, ^{
+        if (C.audioStream) server_sound_for(C.generation, NULL, AUDIO_END);
+        C.audioStream = nil;
+        C.have = 0;
+    });
     if (s) [s stopCaptureWithCompletionHandler:^(NSError *e) { (void)e; }];
     drop_front();
 }
@@ -60,6 +72,18 @@ static void again(void) {
     // The screen went to sleep, changed its size, or was pulled out.
     stop();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2), C.q, ^{ if (C.on) start(); });
+}
+
+// Pressing Stop from the menu bar or declining a permission prompt also
+// ends control and clipboard access. Do not start another capture on retry.
+static bool endedByOwner(NSError *error) {
+    if (!error || (error.code != SCStreamErrorUserStopped && error.code != SCStreamErrorUserDeclined &&
+                   CGPreflightScreenCaptureAccess())) return false;
+    C.on = false;
+    mac_share_allow(false);
+    [NSUserDefaults.standardUserDefaults setBool:NO forKey:@"share"];
+    stop();
+    return true;
 }
 
 static void show(CMSampleBufferRef s) {
@@ -90,21 +114,19 @@ static void show(CMSampleBufferRef s) {
 }
 
 static void play(CMSampleBufferRef s) {
-    static int16_t pcm[AUDIO_FRAMES * 2];
-    static uint32_t have;
     struct { AudioBufferList l; AudioBuffer more; } b;
     CMBlockBufferRef keep = NULL;
     if (CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(s, NULL, &b.l, sizeof b, NULL, NULL, kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment, &keep)) return;
     const AudioStreamBasicDescription *f = CMAudioFormatDescriptionGetStreamBasicDescription(CMSampleBufferGetFormatDescription(s));
-    if (f && f->mFormatFlags & kAudioFormatFlagIsFloat && f->mBitsPerChannel == 32) {
+    if (f && f->mFormatFlags & kAudioFormatFlagIsFloat && f->mBitsPerChannel == 32 && f->mChannelsPerFrame && b.l.mNumberBuffers) {
         bool apart = f->mFormatFlags & kAudioFormatFlagIsNonInterleaved;
         uint32_t step = apart ? 1 : f->mChannelsPerFrame;
-        const float *l = b.l.mBuffers[0].mData, *r = apart && b.l.mNumberBuffers > 1 ? b.l.mBuffers[1].mData : f->mChannelsPerFrame > 1 && !apart ? l + 1 : l;
+        const float *l = b.l.mBuffers[0].mData, *r = apart && b.l.mNumberBuffers > 1 ? b.l.mBuffers[1].mData : l && f->mChannelsPerFrame > 1 && !apart ? l + 1 : l;
         CMItemCount n = CMSampleBufferGetNumSamples(s);
-        for (CMItemCount i = 0; l && i < n; i++) {
+        for (CMItemCount i = 0; l && r && i < n; i++) {
             float v[2] = {l[(size_t)i * step], r[(size_t)i * step]};
-            for (int k = 0; k < 2; k++) pcm[have * 2 + k] = (int16_t)(v[k] >= 1 ? 32767 : v[k] <= -1 ? -32768 : lrintf(v[k] * 32767));
-            if (++have == AUDIO_FRAMES) server_sound(pcm, 0), have = 0;
+            for (int k = 0; k < 2; k++) C.pcm[C.have * 2 + k] = (int16_t)(v[k] >= 1 ? 32767 : v[k] <= -1 ? -32768 : lrintf(v[k] * 32767));
+            if (++C.have == AUDIO_FRAMES) server_sound_for(C.generation, C.pcm, 0), C.have = 0;
         }
     }
     if (keep) CFRelease(keep);
@@ -112,21 +134,14 @@ static void play(CMSampleBufferRef s) {
 
 @implementation Taker
 - (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)s ofType:(SCStreamOutputType)type {
-    if (type == SCStreamOutputTypeAudio) return play(s);
+    if (type == SCStreamOutputTypeAudio && stream == C.audioStream) play(s);
     if (type == SCStreamOutputTypeScreen && stream == C.stream) show(s);
 }
 - (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
     dispatch_async(C.q, ^{
         if (stream != C.stream) return;
         server_say("the screen stopped: %s", error.localizedDescription.UTF8String);
-        // The person at the Mac may press Stop in the menu bar. That must hold.
-        if (error.code == SCStreamErrorUserStopped) {
-            C.on = false;
-            stop();
-            mac_screen_error("Sharing was stopped on this Mac.");
-        } else {
-            again();
-        }
+        if (!endedByOwner(error)) again();
     });
 }
 @end
@@ -134,10 +149,13 @@ static void play(CMSampleBufferRef s) {
 static void start(void) {
     if (C.starting || C.stream) return;
     C.starting = true;
+    uint32_t attempt = ++C.attempt;
     [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:YES completionHandler:^(SCShareableContent *all, NSError *error) {
         dispatch_async(C.q, ^{
+            if (attempt != C.attempt) return;
             C.starting = false;
             if (!C.on) return;
+            if (endedByOwner(error)) return;
             SCDisplay *d = nil;
             CGDirectDisplayID main = which();
             for (SCDisplay *x in all.displays)
@@ -162,17 +180,31 @@ static void start(void) {
             cfg.queueDepth = 5;
             cfg.captureResolution = SCCaptureResolutionBest;
             cfg.capturesAudio = YES, cfg.sampleRate = AUDIO_RATE, cfg.channelCount = 2;
-            SCContentFilter *all_of_it = [[SCContentFilter alloc] initWithDisplay:d excludingWindows:@[]];
-            SCStream *s = [[SCStream alloc] initWithFilter:all_of_it configuration:cfg delegate:C.taker];
+            // A viewer can connect between the creation of a QR code and the
+            // next UI refresh. Exclude our process, including newly opened sheets.
+            NSMutableArray<SCRunningApplication *> *hidden = [NSMutableArray array];
+            for (SCRunningApplication *app in all.applications)
+                if (app.processID == NSProcessInfo.processInfo.processIdentifier) [hidden addObject:app];
+            SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:d excludingApplications:hidden exceptingWindows:@[]];
+            SCStream *s = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:C.taker];
             NSError *e = nil;
-            [s addStreamOutput:C.taker type:SCStreamOutputTypeScreen sampleHandlerQueue:C.q error:&e];
-            [s addStreamOutput:C.taker type:SCStreamOutputTypeAudio sampleHandlerQueue:C.sound_q error:&e];
+            if (![s addStreamOutput:C.taker type:SCStreamOutputTypeScreen sampleHandlerQueue:C.q error:&e]) {
+                if (endedByOwner(e)) return;
+                mac_screen_error("Cannot capture this display. Check Screen Recording permission.");
+                return again();
+            }
+            if ([s addStreamOutput:C.taker type:SCStreamOutputTypeAudio sampleHandlerQueue:C.sound_q error:&e]) {
+                dispatch_async(C.sound_q, ^{ C.audioStream = s; C.have = 0; });
+            } else {
+                server_say("no sound: %s", e.localizedDescription.UTF8String);
+            }
             C.stream = s, C.whole = true;
             start_timers();
             [s startCaptureWithCompletionHandler:^(NSError *bad) {
                 dispatch_async(C.q, ^{
                     if (s != C.stream) return;
                     if (!bad) return mac_screen_error("");
+                    if (endedByOwner(bad)) return;
                     server_say("cannot take the screen: %s", bad.localizedDescription.UTF8String);
                     mac_screen_error("Allow screen recording for Vein Server in System Settings.");
                     again();
@@ -183,10 +215,11 @@ static void start(void) {
 }
 
 // The pointer has no events of its own, so look 60 times a second. A new image is rare.
-static void pointer(void) {
+static void pointer(CGDirectDisplayID display, double scale) {
     static uint32_t img[CURSOR_SIDE * CURSOR_SIDE];
     @autoreleasepool {
         CGEventRef e = CGEventCreate(NULL);
+        if (!e) return;
         CGPoint p = CGEventGetLocation(e);
         CFRelease(e);
 #pragma clang diagnostic push
@@ -196,7 +229,7 @@ static void pointer(void) {
 #pragma clang diagnostic pop
         if (!cur) cur = NSCursor.arrowCursor;
         NSSize size = cur.image.size;
-        double k = C.scale > 0 ? C.scale : 1;
+        double k = scale > 0 ? scale : 1;
         // Too large for the wire: shrink it.
         double fit = CURSOR_SIDE / (fmax(size.width, size.height) * k);
         if (fit < 1) k *= fit;
@@ -211,10 +244,10 @@ static void pointer(void) {
         int hx = (int)(cur.hotSpot.x * k), hy = (int)(cur.hotSpot.y * k);
         bool fresh = on != C.shown || hx != C.hot_x || hy != C.hot_y || memcmp(img, C.shape, sizeof img);
         if (!fresh && CGPointEqualToPoint(p, C.at)) return;
-        CGRect b = CGDisplayBounds(C.display);
+        CGRect b = CGDisplayBounds(display);
         server_lock();
         if (fresh) server_cursor(on ? (const uint8_t *)img : NULL, (uint32_t)hx, (uint32_t)hy);
-        server_cursor_at((int32_t)((p.x - b.origin.x) * C.scale), (int32_t)((p.y - b.origin.y) * C.scale));
+        server_cursor_at((int32_t)((p.x - b.origin.x) * scale), (int32_t)((p.y - b.origin.y) * scale));
         server_unlock();
         memcpy(C.shape, img, sizeof img);
         C.shown = on, C.hot_x = hx, C.hot_y = hy, C.at = p;
@@ -247,7 +280,10 @@ static void start_timers(void) {
     dispatch_resume(C.tick);
     C.pointerTick = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
     dispatch_source_set_timer(C.pointerTick, DISPATCH_TIME_NOW, NSEC_PER_SEC / 60, NSEC_PER_MSEC);
-    dispatch_source_set_event_handler(C.pointerTick, ^{ if (C.stream) pointer(); });
+    CGDirectDisplayID display = C.display;
+    double scale = C.scale;
+    dispatch_async(dispatch_get_main_queue(), ^{ C.shown = false, C.at = CGPointMake(-1, -1); memset(C.shape, 0, sizeof C.shape); });
+    dispatch_source_set_event_handler(C.pointerTick, ^{ pointer(display, scale); });
     dispatch_resume(C.pointerTick);
 }
 
@@ -267,7 +303,12 @@ void mac_screen_display(uint32_t id) {
 }
 
 void mac_screen_on(bool on) {
+    uint32_t generation = server_media_generation();
     dispatch_async(C.q, ^{
+        dispatch_async(C.sound_q, ^{
+            if (C.generation != generation) C.generation = generation, C.have = 0;
+        });
+        if (on && C.on) return;
         C.on = on;
         if (!on) {
             stop();
@@ -278,7 +319,6 @@ void mac_screen_on(bool on) {
         IOPMAssertionID a = 0;
         IOPMAssertionDeclareUserActivity(CFSTR("Vein client connected"), kIOPMUserActiveRemote, &a);
         if (!C.awake) IOPMAssertionCreateWithName(kIOPMAssertPreventUserIdleDisplaySleep, kIOPMAssertionLevelOn, CFSTR("Vein client connected"), &C.awake);
-        dispatch_async(dispatch_get_main_queue(), ^{ C.shown = false, C.at = CGPointMake(-1, -1); memset(C.shape, 0, sizeof C.shape); });
         start();
     });
 }

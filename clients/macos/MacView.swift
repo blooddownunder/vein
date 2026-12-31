@@ -25,6 +25,8 @@ final class MacView: NSView {
     private var waitEnds = 0.0
     private var cursorPixels = [UInt8](repeating: 0, count: 64 * 64 * 4)
     private var hotSpot = CGPoint.zero
+    private var remotePointer: CGPoint?
+    private var generation = 0
     private var cursor = NSCursor.arrow
     private var rest = CGPoint.zero
 
@@ -38,7 +40,7 @@ final class MacView: NSView {
         setAccessibilityIdentifier("remote")
         setAccessibilityLabel("Remote screen")
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { [weak self] e in
-            guard let self, self.hasKeys else { return e }
+            guard let self, self.focused else { return e }
             return self.handle(e.type, e.keyCode, e.modifierFlags.rawValue, e.type != .flagsChanged && e.isARepeat) ? nil : e
         }
     }
@@ -113,38 +115,81 @@ final class MacView: NSView {
     }
 
     @objc private func tick(_ l: CADisplayLink) {
+        let wasShowing = session.hasPicture
         session.poll()
-        guard let c = session.client, let renderer else { return }
+        if wasShowing && !session.hasPicture {
+            waiting.removeAll()
+            renderer?.discardFrame()
+            rest = .zero
+            window?.invalidateCursorRects(for: self)
+        }
+        if generation != session.activeGeneration {
+            generation = session.activeGeneration
+            waiting.removeAll()
+            if generation != 0 { clipboard.start() }
+            rest = .zero
+            remotePointer = nil
+            renderer?.reset()
+            cursorPixels = [UInt8](repeating: 0, count: cursorPixels.count)
+            hotSpot = .zero
+            cursor = .arrow
+            window?.invalidateCursorRects(for: self)
+        }
+        guard generation != 0, let c = session.client else { return }
+        guard let renderer else { session.displayUnavailable(); return }
         let now = l.timestamp
-        var f = VeinFrame()
-        if vein_frame_begin(c, &f) {
-            let old = renderer.size
-            renderer.upload(f)
-            vein_frame_end(c)
-            session.shown += 1
-            if !session.hasPicture { session.hasPicture = true }
-            if renderer.size != old { session.guestSize = renderer.size; makeCursor() }
+        let old = renderer.size
+        switch session.uploadFrame(at: now, renderer.upload) {
+        case .unchanged: break
+        case .failed:
+            waiting.removeAll()
+            renderer.discardFrame()
+            window?.invalidateCursorRects(for: self)
+            return
+        case .uploaded:
+            if renderer.size != old { makeCursor() }
             dirty = true
         }
         var hx: Int32 = 0, hy: Int32 = 0, on = false
         if vein_cursor(c, &cursorPixels, &hx, &hy, &on) {
             hotSpot = CGPoint(x: Int(hx), y: Int(hy))
             if !on { cursorPixels = [UInt8](repeating: 0, count: cursorPixels.count) }
+            if on { renderer.setCursor(cursorPixels) }
+            renderer.cursorVisible = on
+            dirty = true
             makeCursor()
         }
-        if session.phase == .connected {
-            clipboard.receive(c)
+        if session.readOnly, vein_cursor_position(c, &hx, &hy) {
+            remotePointer = CGPoint(x: Int(hx), y: Int(hy))
+            dirty = true
+        }
+        if !session.readOnly {
+            clipboard.receive(c, focused: hasKeys)
             if now - looked > 0.3 {
                 looked = now
                 if hasKeys { clipboard.send(c, pasting: false) }
                 // A guest whose display sleeps sends no picture. Moving the pointer wakes it.
-                if !session.hasPicture { vein_pointer(c, 16000, 16000); vein_pointer(c, 16400, 16400) }
+                if session.shown == 0 { vein_pointer(c, 16000, 16000); vein_pointer(c, 16400, 16400) }
             }
             if !waiting.isEmpty, !clipboard.busy(c, now) || now > waitEnds { flush() }
         }
         guard dirty, renderer.size.width > 0 else { return }
-        dirty = false
-        renderer.draw(metal, bounds: bounds.size, frame: place, cursorFrame: .zero)
+        var cursorFrame = CGRect.zero
+        if session.readOnly, let p = remotePointer, CGRect(origin: .zero, size: guest).contains(p) {
+            let scale = place.width / guest.width, k = max(0.4, scale)
+            cursorFrame = CGRect(x: place.minX + p.x * scale - hotSpot.x * k,
+                                 y: place.minY + p.y * scale - hotSpot.y * k,
+                                 width: 64 * k, height: 64 * k)
+        }
+        if renderer.draw(metal, bounds: bounds.size, frame: place, cursorFrame: cursorFrame) {
+            dirty = false
+            session.guestSize = renderer.size
+            if !session.hasPicture {
+                session.picturePresented()
+                clipboard.start()
+                window?.invalidateCursorRects(for: self)
+            }
+        }
     }
 
     #if DEBUG
@@ -158,6 +203,7 @@ final class MacView: NSView {
 
     /// The Mac draws the pointer, so it moves without any delay.
     private func makeCursor() {
+        guard !session.readOnly else { return }
         let k = guest.width > 0 ? max(0.4, place.width / guest.width) : 0.5
         guard let data = CFDataCreate(nil, cursorPixels, cursorPixels.count), let from = CGDataProvider(data: data),
               let image = CGImage(width: 64, height: 64, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 256, space: CGColorSpace(name: CGColorSpace.sRGB)!,
@@ -167,7 +213,7 @@ final class MacView: NSView {
         window?.invalidateCursorRects(for: self)
     }
 
-    override func resetCursorRects() { if session.hasPicture { addCursorRect(place, cursor: cursor) } }
+    override func resetCursorRects() { if session.hasPicture && !session.readOnly { addCursorRect(place, cursor: cursor) } }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -177,14 +223,15 @@ final class MacView: NSView {
 
     private func move(_ e: NSEvent) {
         let r = place, p = convert(e.locationInWindow, from: nil)
-        guard let c = session.client, r.width > 1 else { return }
+        guard session.canControl, let c = session.client, r.width > 1, r.height > 1 else { return }
         vein_pointer(c, Int32(min(max((p.x - r.minX) / r.width, 0), 1) * 32767), Int32(min(max((p.y - r.minY) / r.height, 0), 1) * 32767))
     }
 
     private func button(_ e: NSEvent, _ down: Bool) {
+        guard !session.readOnly else { return }
         move(e)
         let code: UInt16? = switch e.buttonNumber { case 0: 0x110; case 1: 0x111; case 2: 0x112; case 3: 0x113; case 4: 0x114; default: nil }
-        if let c = session.client, let code { vein_button(c, code, down) }
+        if let code { session.button(code, down) }
     }
 
     override func mouseMoved(with e: NSEvent) { move(e) }
@@ -199,7 +246,7 @@ final class MacView: NSView {
     override func otherMouseUp(with e: NSEvent) { button(e, false) }
 
     override func scrollWheel(with e: NSEvent) {
-        guard let c = session.client else { return }
+        guard session.canControl, let c = session.client else { return }
         // 120 is one notch of a wheel, and 40 points of a trackpad.
         let k: CGFloat = e.hasPreciseScrollingDeltas ? 3 : 120
         rest.x -= e.scrollingDeltaX * k
@@ -212,11 +259,12 @@ final class MacView: NSView {
 
     // MARK: Keys
 
-    private var hasKeys: Bool { Snapshot.prefix != nil || window?.isKeyWindow == true && window?.firstResponder === self && window?.attachedSheet == nil && session.phase == .connected }
+    private var focused: Bool { Snapshot.prefix != nil || window?.isKeyWindow == true && window?.firstResponder === self && window?.attachedSheet == nil && session.phase == .connected }
+    private var hasKeys: Bool { session.canControl && focused }
 
     private func focusChanged() {
         let on = window?.isKeyWindow == true
-        if on { looked = 0; grab() } else { release() }
+        if on { looked = 0; clipboard.start(); grab() } else { release() }
     }
 
     private func release() {
@@ -249,17 +297,19 @@ final class MacView: NSView {
     /// Returns true when the guest took the event.
     private func handle(_ type: NSEvent.EventType, _ code: UInt16, _ flags: UInt, _ again: Bool) -> Bool {
         guard let c = session.client else { return false }
+        let f = NSEvent.ModifierFlags(rawValue: flags)
+        // Local shortcuts also work while watching a display.
+        if type == .keyDown, f.contains(.control), f.contains(.option), code == 3 || code == 12 {
+            if again { return true }
+            release()
+            if code == 3 { window?.toggleFullScreen(nil); grab() } else { leave() }
+            return true
+        }
+        guard session.canControl else { return false }
         if type == .flagsChanged {
             if code == 57 { key(58, true); key(58, false); return true } // Caps Lock
             guard let bit = MacKeys.flag(code), let k = MacKeys.evdev(code) else { return false }
             key(k, flags & bit != 0)
-            return true
-        }
-        let f = NSEvent.ModifierFlags(rawValue: flags)
-        // The way out: Control + Option + F and Q belong to this app.
-        if type == .keyDown, f.contains(.control), f.contains(.option), code == 3 || code == 12 {
-            release()
-            if code == 3 { window?.toggleFullScreen(nil); grab() } else { leave() }
             return true
         }
         guard let k = MacKeys.evdev(code) else { return false }

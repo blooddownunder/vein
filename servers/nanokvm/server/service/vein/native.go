@@ -17,6 +17,7 @@ package vein
 // Blood writes these layouts directly. Reject incompatible protocol changes.
 _Static_assert(VEIN_VERSION == 1 && sizeof(WireHead) == 16 && VEIN_TAG == 16, "Vein v1");
 _Static_assert(sizeof(WireHello) == 68 && sizeof(WireWelcome) == 72, "handshake");
+_Static_assert(sizeof(WireClaim) == 36 && sizeof(WireAccess) == 20, "device enrollment");
 _Static_assert(sizeof(WireMode) == 12 && sizeof(WireVideo) == 8 && sizeof(WireVideoHead) == 24, "HEVC");
 _Static_assert(AUDIO_RATE == 48000 && AUDIO_END == 1 && sizeof(WireAudio) == 968, "stereo");
 _Static_assert(sizeof(WireEvent) == 12 && sizeof(WireAck) == 540, "input and feedback");
@@ -26,21 +27,32 @@ import "C"
 import "unsafe"
 
 const (
-	version      = C.VEIN_VERSION
-	hello        = C.MSG_HELLO
-	welcome      = C.MSG_WELCOME
-	mode         = C.MSG_MODE
-	inputAck     = C.MSG_INPUT_ACK
-	video        = C.MSG_VIDEO
-	audioMessage = C.MSG_AUDIO
-	ready        = C.MSG_READY
-	ack          = C.MSG_ACK
-	input        = C.MSG_INPUT
-	bye          = C.MSG_BYE
-	key          = C.MSG_KEY
-	capAudio     = C.CAP_AUDIO
-	capVideo     = C.CAP_VIDEO
-	audioBody    = C.sizeof_WireAudio
+	version       = C.VEIN_VERSION
+	hello         = C.MSG_HELLO
+	welcome       = C.MSG_WELCOME
+	mode          = C.MSG_MODE
+	inputAck      = C.MSG_INPUT_ACK
+	video         = C.MSG_VIDEO
+	audioMessage  = C.MSG_AUDIO
+	ready         = C.MSG_READY
+	ack           = C.MSG_ACK
+	input         = C.MSG_INPUT
+	bye           = C.MSG_BYE
+	key           = C.MSG_KEY
+	capAudio      = C.CAP_AUDIO
+	capVideo      = C.CAP_VIDEO
+	capAccess     = C.CAP_ACCESS
+	capView       = C.CAP_VIEW
+	capTake       = C.CAP_TAKE
+	accessMessage = C.MSG_ACCESS
+	welcomeAccess = C.WELCOME_ACCESS
+	accessControl = C.ACCESS_CONTROL
+	accessView    = C.ACCESS_VIEW
+	accessBusy    = C.ACCESS_BUSY
+	accessFull    = C.ACCESS_FULL
+	accessMoved   = C.ACCESS_MOVED
+	accessRevoked = C.ACCESS_REVOKED
+	audioBody     = C.sizeof_WireAudio
 )
 
 // PCM contains 5 ms of interleaved 48 kHz stereo S16_LE, one Vein period.

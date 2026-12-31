@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Vein Remote</title>
+<link rel="stylesheet" href="viewer.css">
+<script type="module" src="viewer.js"></script>
+<body>
+<main id="home">
+  <header><div class="brand"><span>VEIN</span> REMOTE</div><span class="tag" id="version">LOCAL VIEWER</span></header>
+  <section class="hero">
+    <div class="eyebrow">TRUSTED NETWORKS ONLY</div>
+    <h1>Your computers<span>.</span></h1>
+    <p id="intro">On the computer you want to reach, choose <strong>Pair a device</strong>. Use a new invitation for each phone or laptop.</p>
+    <div class="actions">
+      <button class="primary" id="add" disabled>Pair a computer</button>
+      <button id="find" disabled>Find nearby</button>
+    </div>
+    <p id="opening" role="status">Opening the local viewer… If this takes more than a few seconds, reload this tab.</p>
+  </section>
+  <section id="discovery" hidden><h2>Nearby</h2><div id="nearby" aria-live="polite"></div></section>
+  <section id="library" hidden><h2>Saved here</h2><div id="saved"></div></section>
+  <aside id="message" role="status" hidden></aside>
+  <footer>
+    <details>
+      <summary>Connection help</summary>
+      <p>Use the same trusted LAN. Allow screen sharing and local network access, and check the firewall allows UDP on the port in the invitation (usually 4900). For a VM, run <code>vein doctor VM</code> on the host.</p>
+      <p>A new invitation works once for five minutes. If your connection was interrupted, try the saved computer first. Forgetting removes this laptop’s saved key. Revoke access on the sharing computer to block that device.</p>
+      <p>If a computer moves, confirm its new address and port with the owner. Choose Edit next to the saved computer to keep your existing access.</p>
+      <p>While connected, press Ctrl+Alt+F to toggle full screen or Ctrl+Alt+Q to disconnect.</p>
+      <p>The viewer runs on this computer. Only the local app saves device keys. Your display and input travel directly to the selected computer. Close this tab to end the session.</p>
+    </details>
+    <button id="update" disabled>Check for updates</button>
+    <a href="https://blooddownunder.dev/vein/#downloads" target="_blank" rel="noreferrer">Downloads ↗</a>
+  </footer>
+</main>
+<dialog id="pair" aria-labelledby="pair-title">
+  <form id="new" autocomplete="off">
+    <h2 id="pair-title">Pair a computer</h2>
+    <label for="link">Private invitation link</label>
+    <input id="link" type="password" placeholder="vein://…" maxlength="2048" autocomplete="off" required>
+    <p id="hint" aria-live="polite">Paste the link from the other computer. It expires in five minutes.</p>
+    <p id="invalid" role="alert"></p>
+    <div class="actions"><button id="accept" class="primary">Review link</button><button id="cancel" type="button">Cancel</button></div>
+  </form>
+</dialog>
+<dialog id="edit" aria-labelledby="edit-title">
+  <form id="details" autocomplete="off">
+    <h2 id="edit-title">Edit saved computer</h2>
+    <label for="nickname">Name on this device</label>
+    <input id="nickname" maxlength="255" required>
+    <label for="address">Address and UDP port</label>
+    <input id="address" placeholder="desk.local:4900" maxlength="259" spellcheck="false" autocapitalize="off" required>
+    <p>Keep the same device key and permissions. Only change the address if you’ve confirmed it with the owner.</p>
+    <p id="edit-error" role="alert"></p>
+    <div class="actions"><button id="save" class="primary">Save</button><button id="discard" type="button">Cancel</button></div>
+  </form>
+</dialog>
+<section id="remote" hidden>
+  <nav>
+    <b id="name"></b><span id="access"></span><span id="size"></span>
+    <button id="watch" hidden>View only</button>
+    <button id="fullscreen" aria-keyshortcuts="Control+Alt+F">Full screen</button>
+    <button id="leave" aria-keyshortcuts="Control+Alt+Q">Disconnect</button>
+  </nav>
+  <div id="screen">
+    <canvas id="picture" width="1" height="1" tabindex="0" aria-label="Remote display"></canvas>
+    <canvas id="pointer" width="64" height="64" hidden></canvas>
+    <div id="overlay" role="status">
+      <h2 id="phase"></h2><p id="detail"></p>
+      <div class="actions">
+        <button id="join" class="primary" hidden>View only</button>
+        <button id="take" hidden>Take over</button>
+        <button id="retry" hidden>Reconnect</button>
+        <button id="close">Close</button>
+      </div>
+    </div>
+  </div>
+</section>
+</body>
+</html>

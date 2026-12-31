@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -25,10 +26,19 @@ func veinCommand() bool {
 	if len(os.Args) < 2 || os.Args[1] != "vein-pair" {
 		return false
 	}
-	if len(os.Args) != 4 {
-		log.Fatal("usage: NanoKVM-Server vein-pair USER LAN_IP")
+	args := os.Args[2:]
+	view := len(args) > 2 && args[len(args)-1] == "--view-only"
+	if view {
+		args = args[:len(args)-1]
 	}
-	text, err := vein.Pair(vein.PairPath, authn.DefaultStore, os.Args[2], os.Args[3])
+	if len(args) < 2 || len(args) > 3 || len(args) == 3 && strings.HasPrefix(args[2], "-") {
+		log.Fatal("usage: NanoKVM-Server vein-pair USER LAN_IP [DEVICE] [--view-only]")
+	}
+	label := args[0]
+	if len(args) == 3 {
+		label = args[2]
+	}
+	text, err := vein.Invite(vein.PairPath, authn.DefaultStore, args[0], args[1], label, view)
 	if err != nil {
 		log.Fatal(err)
 	}

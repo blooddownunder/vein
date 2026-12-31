@@ -1,0 +1,352 @@
+#!/usr/bin/python3
+"""Install, pair and diagnose Vein on this Linux desktop."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = Path(__file__).resolve().parent
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(HERE if (HERE / "vein_support.py").is_file() else HERE.parents[1] / "tools"))
+import vein_support as support
+
+SERVER = HERE / "vein-server"
+SYSTEM = Path("/usr/lib/vein-remote")
+PACKAGED = HERE == SYSTEM
+BIN = Path("/usr/bin") if PACKAGED else Path.home() / ".local/bin"
+APP = HERE if PACKAGED else Path.home() / ".local/lib/vein"
+
+
+def xdg(name, fallback):
+    value = Path(os.getenv(name, ""))
+    return value if value.is_absolute() else Path.home() / fallback
+
+
+CONFIG = xdg("XDG_CONFIG_HOME", ".config") / "vein"
+DATA = xdg("XDG_DATA_HOME", ".local/share") / "applications"
+SERVICE = "vein-server.service"
+UNIT = CONFIG.parent / "systemd/user" / SERVICE
+FILES = ("vein-server", "vein-setup", "vein_support.py", "vein", "vein-viewer")
+VIEWER_FILES = ("vein-setup", "vein_support.py", "vein-viewer")
+NOTICES = ("LICENSE", "THIRD-PARTY-NOTICES.md", "Anton-OFL.txt", "OpenMono-OFL.txt")
+PROBLEMS = {
+    "waiting-permission": "Choose a display in the screen sharing dialog and allow remote interaction.",
+    "restoring": "Sharing is paused while the display changes. Check for a new screen sharing dialog.",
+    "limited-input": "Your desktop blocked some input. Allow Remote Interaction in the screen sharing dialog.",
+    "locked": "Unlock the desktop locally. Sharing will resume after unlock.",
+    "permission-denied": "Screen sharing was denied. Run vein-setup start to ask again.",
+    "portal-unavailable": "Check that PipeWire and the desktop's RemoteDesktop portal are running.",
+    "stopped": "Sharing was stopped from the desktop. To allow it again: vein-setup start",
+}
+
+
+def shortcut(name):
+    return BIN / ("vein-client" if name == "vein" else name)
+
+
+def copy_apps(client_only):
+    if PACKAGED:
+        return
+    BIN.mkdir(parents=True, exist_ok=True)
+    APP.mkdir(parents=True, exist_ok=True)
+    if not (HERE / "vein-viewer").is_file():
+        raise SystemExit("Missing the viewer. Extract the complete package or run ./build.sh web first.")
+    files = VIEWER_FILES if client_only else FILES
+    if not client_only and not (HERE / "vein-server").is_file():
+        raise SystemExit("Only the viewer is installed. Use the desktop or portable installer to enable sharing.")
+    for name in files:
+        if not (HERE / name).exists() or name.endswith(".py"):
+            continue
+        link = shortcut(name)
+        if (link.exists() or link.is_symlink()) and link.resolve() != APP / name:
+            raise SystemExit(f"{link} already exists. Move it before installing Vein.")
+    for name in files + NOTICES:
+        src, dst = HERE / name, APP / name
+        if not src.exists():
+            continue
+        program = name in FILES and not name.endswith(".py")
+        if program and not shortcut(name).is_symlink():
+            shortcut(name).symlink_to(dst)
+        if src == dst:
+            continue
+        with tempfile.NamedTemporaryFile(dir=APP, delete=False) as out:
+            try:
+                with src.open("rb") as f:
+                    shutil.copyfileobj(f, out)
+                os.fchmod(out.fileno(), 0o755 if program else 0o644)
+                out.flush()
+                os.replace(out.name, dst)
+            finally:
+                Path(out.name).unlink(missing_ok=True)
+    DATA.mkdir(parents=True, exist_ok=True)
+    for kind, name, file in (("Viewer", "Vein Remote", "vein-viewer"), ("Setup", "Vein Sharing", "vein-setup")):
+        if client_only and kind == "Setup":
+            continue
+        exe = str(BIN / file)
+        for char in ('\\', '"', '`', '$'):
+            exe = exe.replace(char, '\\\\' + ('\\\\' if char == '\\' else char))
+        exe = exe.replace("%", "%%")
+        action = " menu" if kind == "Setup" else ""
+        (DATA / f"dev.veinremote.{kind}.desktop").write_text(
+            f'[Desktop Entry]\nName={name}\nType=Application\nCategories=Network;RemoteAccess;\n'
+            f'Exec="{exe}"{action}\nIcon=preferences-desktop-remote-desktop\nTerminal={"true" if action else "false"}\n')
+
+
+def running():
+    return support.active(SERVICE, CONFIG / "pairing", user=True)
+
+
+def version():
+    program = SERVER if SERVER.exists() else HERE / "vein-viewer"
+    return subprocess.check_output([program, "--version"], text=True).strip()
+
+
+def pair(o):
+    info = running()
+    if not info or "port" not in info:
+        raise SystemExit("No managed desktop is ready. Run vein-setup doctor and allow screen sharing.")
+    if info["state"] not in ("ready", "limited-input"):
+        raise SystemExit(PROBLEMS.get(info["state"], "Check sharing with vein-setup doctor."))
+    if info["state"] == "limited-input":
+        print(PROBLEMS["limited-input"], file=sys.stderr)
+    support.invite(SERVER, [], socket.gethostname(), info["port"], o, info.get("listen"))
+
+
+def unit_command():
+    """Read only the quoted ExecStart written by vein-server install (including 0.1.1)."""
+    lines = UNIT.read_text().split("\n")
+    starts = [line for line in lines if line.startswith("ExecStart=")]
+    if ("Description=Vein remote desktop" not in lines or len(starts) != 1 or
+            not re.fullmatch(r'ExecStart=(?: "(?:[^"\\%$]|\\["\\]|%%|\$\$)*")+', starts[0])):
+        raise ValueError(f"Cannot read the Vein settings in {UNIT}. Check the service before replacing it.")
+    return [s.replace("%%", "%").replace("$$", "$") for s in shlex.split(starts[0].removeprefix("ExecStart="))]
+
+
+def sharing_options(o):
+    # In particular, never broaden a listener or switch screens on upgrade.
+    options = {"--port": "4900"}
+    if not o.reset_options and UNIT.exists():
+        command = unit_command()
+        if Path(command[0]).name != "vein-server":
+            raise ValueError(f"Check the existing program in {UNIT} before replacing it.")
+        words = iter(command[1:])
+        for word in words:
+            key, eq, value = word.partition("=")
+            if word == "--stats":
+                options[key] = None
+                continue
+            if key == "--key-file":
+                raise ValueError("This service uses --key-file. Keep it for shared-key access, or use install --reset-options to switch to managed pairing.")
+            if key not in ("--port", "--listen", "--output", "--discoverable", "--threads", "--lossy", "--video"):
+                raise ValueError(f"Unknown options in {UNIT}. Review them before using install --reset-options.")
+            if not eq:
+                value = next(words, "")
+            if not value:
+                raise ValueError(f"Missing value for {key} in {UNIT}.")
+            options[key] = value
+    if o.port is not None:
+        options["--port"] = str(o.port)
+    if not 1 <= int(options["--port"]) <= 65535:
+        raise ValueError("--port must be between 1 and 65535")
+    if o.output:
+        options["--output"] = o.output
+    if o.listen:
+        options["--listen"] = o.listen
+    if o.discoverable:
+        options.setdefault("--discoverable", socket.gethostname())
+    elif o.discoverable is False:
+        options.pop("--discoverable", None)
+    return [word for pair in options.items() for word in pair if word is not None]
+
+
+def install(o):
+    if not o.client_only and not os.getenv("WAYLAND_DISPLAY"):
+        raise SystemExit("Run this in your Wayland desktop session, or use install --client-only.")
+    if "\n" in str(APP) or "\r" in str(APP):
+        raise SystemExit("The home folder name contains a line break.")
+    args = [] if o.client_only else sharing_options(o)
+    copy_apps(o.client_only)
+    if not PACKAGED:
+        print(f"Installed in {APP}. Commands in {BIN}. You can remove the extracted folder.", file=sys.stderr)
+    if o.client_only:
+        print("Open Vein Remote from Applications to connect, or run " + str(BIN / "vein-viewer"), file=sys.stderr)
+        return
+    subprocess.run([BIN / "vein-server", "install", *args], check=True, stdout=sys.stderr)
+    if o.no_pair:
+        return
+    prompted = False
+    started = time.monotonic()
+    while time.monotonic() - started < (60 if prompted else 8):
+        info = running() or {}
+        state = info.get("state")
+        if state in ("ready", "limited-input"):
+            if info.get("publisher") == "unavailable":
+                print("Discovery unavailable. Check Avahi with vein-setup doctor. Pairing still works.", file=sys.stderr)
+            return pair(o)
+        if state == "waiting-permission":
+            if not prompted:
+                print(PROBLEMS[state], file=sys.stderr)
+                prompted = True
+        elif state in PROBLEMS:
+            print(PROBLEMS[state], file=sys.stderr)
+            break
+        time.sleep(.5 if prompted else .2)
+    print(f"Sharing is not ready. Run {BIN}/vein-setup doctor, then {BIN}/vein-setup pair.", file=sys.stderr)
+    return 1
+
+
+def doctor(o):
+    info = running()
+    checks = {"version": version(), "wayland": bool(os.getenv("WAYLAND_DISPLAY")),
+              "session_bus": bool(os.getenv("DBUS_SESSION_BUS_ADDRESS")), "desktop": os.getenv("XDG_CURRENT_DESKTOP", ""),
+              "service": info, "dns_sd": bool(shutil.which("avahi-publish-service"))}
+    advice = []
+    if not checks["wayland"] or not checks["session_bus"]:
+        advice.append("Run setup as the signed-in desktop user inside a Wayland session.")
+    if not info or "port" not in info:
+        advice.append("Check Screen Sharing and Remote Interaction permissions. See: journalctl --user -u vein-server -n 20")
+    else:
+        if info["version"] != checks["version"]:
+            advice.append("The running desktop uses an older binary. When ready: vein-setup start")
+        if info["state"] in PROBLEMS:
+            advice.append(PROBLEMS[info["state"]])
+    if info and "port" in info:
+        advice.append(f"Allow UDP {info['port']} only from your trusted LAN. Check client Local Network access.")
+    if info and info.get("publisher") == "unavailable":
+        advice.append("Discovery failed. Install avahi-utils, start avahi-daemon and run vein-setup start when ready.")
+    elif not checks["dns_sd"]:
+        advice.append("For optional discovery, install avahi-utils and run install --discoverable.")
+    if o.json:
+        print(json.dumps({**checks, "advice": advice}))
+    else:
+        for k, v in checks.items():
+            print(f"{k.replace('_', ' '):14} {v or 'unavailable'}")
+        for line in advice:
+            print("•", line)
+    return 0 if info and info.get("state") in ("ready", "limited-input") else 1
+
+
+def menu():
+    while True:
+        print("\nVein Sharing  ·  Trusted networks only")
+        print("1  Share this desktop       2  Invite a phone or laptop")
+        print("3  List devices             4  Revoke access")
+        print("5  Check sharing            6  Check for updates")
+        print("7  Stop sharing             8  Restart sharing          Q  Quit")
+        choice = input("> ").strip().lower()
+        if choice in ("", "q"):
+            return
+        cmd = {"1": ["install", "--no-pair"], "3": ["devices"], "5": ["doctor"],
+               "6": ["update"], "7": ["stop"], "8": ["start"]}.get(choice)
+        if choice == "2":
+            cmd = ["pair", "--device", input("Person or device name: ").strip()]
+            if input("Allow keyboard, mouse and clipboard? [y/N] ").strip().lower() != "y":
+                cmd.append("--view-only")
+            if input("Print a private link instead of a QR code? [y/N] ").strip().lower() == "y":
+                cmd.append("--link")
+        if choice == "4":
+            subprocess.run([SERVER, "devices"])
+            device = input("Device ID to remove (blank to cancel): ").strip()
+            if device and input(f"Revoke {device}? [y/N] ").strip().lower() == "y":
+                cmd = ["revoke", device]
+        if cmd:
+            subprocess.run([HERE / "vein-setup", *cmd])
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--version", action="store_true", help="show the installed version")
+    sub = p.add_subparsers(dest="cmd")
+    a = sub.add_parser("install", help="install for this user, enable sharing and show a pairing code")
+    a.add_argument("--port", type=int, help="UDP port (default: keep current or use 4900)")
+    a.add_argument("--output", help="e.g. DP-1")
+    a.add_argument("--listen", type=support.listen_address, help="listen on just this IP")
+    publication = a.add_mutually_exclusive_group()
+    publication.add_argument("--discoverable", action="store_true", default=None, help="advertise this desktop on the LAN")
+    publication.add_argument("--no-discovery", dest="discoverable", action="store_false", help="stop advertising on the LAN")
+    a.add_argument("--reset-options", action="store_true", help="replace prior settings, including output and listening address")
+    a.add_argument("--client-only", action="store_true", help="install the viewer without starting a server")
+    a.add_argument("--no-pair", action="store_true")
+    support.pair_options(a)
+    support.pair_options(sub.add_parser("pair", help="invite one phone, laptop or other device"))
+    sub.add_parser("devices", help="show paired devices and invitations")
+    sub.add_parser("revoke", help="remove access immediately").add_argument("id", help="device ID or legacy")
+    sub.add_parser("doctor", help="show local checks without keys").add_argument("--json", action="store_true")
+    sub.add_parser("nearby", help="list services on this LAN")
+    sub.add_parser("update", help="check the latest public release")
+    sub.add_parser("menu", help="open sharing controls")
+    sub.add_parser("stop", help="stop sharing and disable automatic start")
+    sub.add_parser("start", help="enable and restart sharing with the last settings")
+    sub.add_parser("uninstall", help="disable sharing and remove user-installed programs, keeping pairings")
+    o = p.parse_args(sys.argv[1:] or ["install"])
+    if o.version:
+        print(version())
+        return
+    if os.geteuid() == 0:
+        p.error("run as your desktop user, without sudo")
+    if not SERVER.exists() and o.cmd not in ("uninstall", "nearby", "update"):
+        # ~/.local/bin can take precedence over /usr/bin. A viewer-only
+        # installation must leave the Debian sharing controls reachable.
+        # Never forward uninstall or turn on sharing with an implicit command.
+        if o.cmd == "install" and o.client_only:
+            return install(o)
+        if HERE == APP and not PACKAGED and len(sys.argv) > 1 and (SYSTEM / "vein-server").is_file():
+            os.execv(SYSTEM / "vein-setup", [str(SYSTEM / "vein-setup"), *sys.argv[1:]])
+        p.error("only the viewer is installed. Use the desktop or portable installer for sharing.")
+    if o.cmd == "menu":
+        return menu()
+    if o.cmd in ("start", "stop"):
+        if o.cmd == "stop":
+            return subprocess.call(["systemctl", "--user", "disable", "--now", SERVICE])
+        if not UNIT.is_file():
+            raise SystemExit("Choose Share this desktop, or run vein-setup install first.")
+        subprocess.run(["systemctl", "--user", "enable", SERVICE], check=True)
+        return subprocess.call(["systemctl", "--user", "restart", SERVICE])
+    if o.cmd == "install":
+        return install(o)
+    if o.cmd == "pair":
+        return pair(o)
+    if o.cmd == "doctor":
+        return doctor(o)
+    if o.cmd == "update":
+        return support.update(version(), "Run the new package's setup to upgrade in place.")
+    if o.cmd == "nearby":
+        if not shutil.which("avahi-browse"):
+            raise SystemExit("Install avahi-utils and start avahi-daemon, or use a private invitation link.")
+        return subprocess.call(["avahi-browse", "-rt", "_vein._udp"])
+    if o.cmd == "uninstall":
+        if SERVER.exists() and UNIT.exists() and Path(unit_command()[0]) == APP / "vein-server":
+            subprocess.run([SERVER, "uninstall"], check=True)
+        if PACKAGED:
+            print("Run sudo apt remove vein-remote to remove the system package.")
+            return
+        if (BIN / "vein-setup").resolve() == APP / "vein-setup":
+            sharing = (APP / "vein-server").is_file()
+            for name in (FILES if sharing else VIEWER_FILES) + NOTICES:
+                link = shortcut(name)
+                if name in FILES and link.is_symlink() and link.resolve() == APP / name:
+                    link.unlink()
+                (APP / name).unlink(missing_ok=True)
+            for kind in (("Viewer", "Setup") if sharing else ("Viewer",)):
+                (DATA / f"dev.veinremote.{kind}.desktop").unlink(missing_ok=True)
+            if not any(APP.iterdir()):
+                APP.rmdir()
+        return
+    return subprocess.call([SERVER, o.cmd, *([o.id] if o.cmd == "revoke" else [])])
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (KeyboardInterrupt, EOFError):
+        sys.exit(130)
+    except (OSError, ValueError, subprocess.CalledProcessError, KeyError) as e:
+        sys.exit(f"vein-setup: {e}")

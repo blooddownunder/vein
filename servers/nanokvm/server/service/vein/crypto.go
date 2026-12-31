@@ -66,7 +66,7 @@ func accept(psk [32]byte, peer netip.AddrPort, h []byte, now time.Time) (*channe
 		return nil, nil
 	}
 	w := make([]byte, 72)
-	w[0], w[1] = welcome, version
+	w[0], w[1], w[2] = welcome, version, welcomeAccess
 	rand.Read(w[4:8])
 	copy(w[8:40], server.PublicKey().Bytes())
 	copy(w[40:], mac(psk, "vein welcome", w[:40], h[4:36]))

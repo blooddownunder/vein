@@ -13,7 +13,7 @@ rv=$out/native/riscv64
 
 # Resolve dependencies from the new capture build before the stock SDK libs.
 export CGO_LDFLAGS="-Wl,-rpath-link,$out/lib:/src/server/dl_lib"
-go build -trimpath -buildvcs=false -tags vein -ldflags '-s -w -extldflags=-Wl,-rpath,$ORIGIN/dl_lib' \
+go build -trimpath -buildvcs=false -tags vein -ldflags "-s -w -X NanoKVM-Server/service/vein.release=$(cat ../VEIN_VERSION) -extldflags=-Wl,-rpath,\$ORIGIN/dl_lib" \
     -o "$out/NanoKVM-Server" .
 go test -c -trimpath -buildvcs=false -tags vein -ldflags '-s -w' \
     -o "$out/" ./service/ws ./service/hid ./service/vein

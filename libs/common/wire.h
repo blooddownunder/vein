@@ -26,6 +26,7 @@ enum {
     // Both ways, sealed.
     MSG_CLIP = 25,
     MSG_CLIP_ACK = 26,
+    MSG_ACCESS = 27, // sealed session result for clients with CAP_ACCESS
     // Client to server, sealed.
     MSG_READY = 32,
     MSG_ACK = 33,
@@ -56,17 +57,36 @@ typedef struct __attribute__((packed)) {
 typedef struct __attribute__((packed)) {
     uint8_t type;
     uint8_t version;
-    uint16_t zero;
+    uint16_t zero; // bit 0: supports managed READY, BUSY, and explicit takeover
     uint32_t session;
     uint8_t pub[32];
     uint8_t mac[32];
 } WireWelcome;
+#define WELCOME_ACCESS 1
 
 // Body of READY. An empty body asks for nothing optional.
-enum { CAP_VIDEO = 1, CAP_STATS = 2, CAP_AUDIO = 4, CAP_CLIP = 8 };
+enum {
+    CAP_VIDEO = 1, CAP_STATS = 2, CAP_AUDIO = 4, CAP_CLIP = 8,
+    CAP_ACCESS = 16, CAP_VIEW = 32, CAP_TAKE = 64
+};
 typedef struct __attribute__((packed)) {
     uint32_t caps;
 } WireReady;
+
+// Sent only when authenticating with a short-lived, single-use invitation.
+// The new key is generated and saved by the client before sending READY.
+typedef struct __attribute__((packed)) {
+    uint32_t caps;
+    uint8_t key[VEIN_KEY];
+} WireClaim;
+
+enum {
+    ACCESS_CONTROL = 1, ACCESS_VIEW, ACCESS_BUSY, ACCESS_FULL, ACCESS_MOVED, ACCESS_REVOKED
+};
+typedef struct __attribute__((packed)) {
+    uint32_t state;
+    char version[16];
+} WireAccess;
 
 // One part of a video picture. The parts of a picture, joined, are WireVideoHead, the tile mask
 // and an HEVC access unit in Annex B form.

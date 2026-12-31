@@ -14,8 +14,10 @@ void sound_init(Sound *s) {
 void sound_put(Sound *s, const WireAudio *a, uint64_t now) {
     if (!a->number) return;
     os_unfair_lock_lock(&s->mu);
-    if (!s->top || a->number - s->top < 0x80000000u ? a->number - s->top > SOUND_SLOTS / 2 : s->top - a->number > 100000) {
-        // The first one, or a jump: start again here.
+    // A new listener may join mid-stream. Only count sound received since
+    // joining, even if the first packet number is within half a ring of 0.
+    int32_t delta = (int32_t)(a->number - s->top);
+    if (!s->top || delta > SOUND_SLOTS / 2 || delta < -100000) {
         s->playing = false, s->dry = 0;
         s->first = s->top = a->number;
         s->calm = now;

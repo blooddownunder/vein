@@ -1,4 +1,6 @@
 #include "app.h"
+#include "service_status.h"
+#include "wire.h"
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <iphlpapi.h>
@@ -10,17 +12,16 @@
 #include <ws2tcpip.h>
 
 #define CLASS L"VeinApp"
-#define STATUS_KEY L"SOFTWARE\\Vein\\Status"
 #define PORT 4900
 #define W 460
-#define PAIR_HERE L"Scan a code with your iPhone, or copy the key for a computer."
-#define PAIR_AWAY L"The code shows only on this PC's own screen, not through Vein."
+#define PAIR_HERE L"Create a code or link. Manage access for each device."
+#define PAIR_AWAY L"Manage access now. Disconnect all viewers to create a code."
 enum { WM_TRAY = WM_APP + 1, WM_DONE, WM_BYE };
-enum { ID_NAME = 100, ID_LINE, ID_SHARE, ID_NET, ID_NETGO, ID_PAIRT, ID_PAIRL, ID_PAIR, ID_ADDRT, ID_ADDR, ID_NOTE, ID_OPEN, ID_QUIT };
+enum { ID_NAME = 100, ID_LINE, ID_SHARE, ID_NET, ID_NETGO, ID_PAIRT, ID_PAIRL, ID_PAIR, ID_ADDRT, ID_ADDR, ID_NOTE, ID_OPEN, ID_QUIT, ID_VIEW, ID_UPDATE };
 
 static struct {
     HINSTANCE me;
-    HWND w, blood, name, line, share, net, netgo, pairt, pairl, pair, addrt, addr, note;
+    HWND w, blood, name, line, share, net, netgo, pairt, pairl, pair, addrt, addr, note, view, update;
     Fonts f;
     HBRUSH ground, rule;
     int rules[3], lines;
@@ -101,37 +102,61 @@ LRESULT button_paint(const NMCUSTOMDRAW *d, const Fonts *f, Look look, bool on) 
     return CDRF_SKIPDEFAULT;
 }
 
-int port_of(void) {
+static int port_of(void) {
     DWORD v = PORT, n = sizeof v;
     RegGetValueW(HKEY_LOCAL_MACHINE, STATUS_KEY, L"Port", RRF_RT_REG_DWORD, NULL, &v, &n);
     return (int)v;
 }
 
-int addresses(wchar_t *out, size_t cap, wchar_t *best, size_t best_cap) {
+int addresses(Address *out, int cap) {
+    if (cap < 1) return 0;
+    bool v4_only = false;
+    wchar_t listen[INET6_ADDRSTRLEN];
+    DWORD size = sizeof listen;
+    if (!RegGetValueW(HKEY_LOCAL_MACHINE, STATUS_KEY, L"Listen", RRF_RT_REG_SZ, NULL, listen, &size)) {
+        struct in_addr v4;
+        struct in6_addr v6;
+        bool six = InetPtonW(AF_INET6, listen, &v6) == 1;
+        if (!six && InetPtonW(AF_INET, listen, &v4) != 1) return 0;
+        v4_only = !six && v4.s_addr == INADDR_ANY;
+        if (!v4_only) {
+            swprintf(out[0], 64, six ? L"[%ls]" : L"%ls", listen);
+            return 1;
+        }
+    }
     ULONG len = 32768;
     IP_ADAPTER_ADDRESSES *all = NULL;
     int found = 0;
-    *out = 0;
-    if (best) *best = 0;
     for (int i = 0; i < 3; i++) {
         all = HeapAlloc(GetProcessHeap(), 0, len);
-        ULONG e = GetAdaptersAddresses(AF_INET, GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER, NULL, all, &len);
+        if (!all) break;
+        ULONG e = GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER, NULL, all, &len);
         if (!e) break;
         HeapFree(GetProcessHeap(), 0, all);
         all = NULL;
         if (e != ERROR_BUFFER_OVERFLOW) break;
     }
-    // First the networks that lead somewhere, then the rest, such as those of virtual machines.
-    for (int pass = 0; pass < 2; pass++) for (IP_ADAPTER_ADDRESSES *a = all; a && found < 3; a = a->Next) {
-        if (a->OperStatus != IfOperStatusUp || a->IfType == IF_TYPE_SOFTWARE_LOOPBACK || (a->FirstGatewayAddress != NULL) != !pass) continue;
-        for (IP_ADAPTER_UNICAST_ADDRESS *u = a->FirstUnicastAddress; u && found < 3; u = u->Next) {
+    // Prefer the networks that lead somewhere. On each, prefer IPv4.
+    for (int pass = 0; pass < 4; pass++) for (IP_ADAPTER_ADDRESSES *a = all; a && found < cap; a = a->Next) {
+        if (a->OperStatus != IfOperStatusUp || a->IfType == IF_TYPE_SOFTWARE_LOOPBACK || (a->FirstGatewayAddress != NULL) != (pass < 2)) continue;
+        for (IP_ADAPTER_UNICAST_ADDRESS *u = a->FirstUnicastAddress; u && found < cap; u = u->Next) {
             wchar_t s[64];
-            InetNtopW(AF_INET, &((struct sockaddr_in *)u->Address.lpSockaddr)->sin_addr, s, 64);
-            if (!wcsncmp(s, L"169.254.", 8)) continue;
-            if (!found && best) wcscpy_s(best, best_cap, s);
-            if (found) wcscat_s(out, cap, L"\r\n");
-            wcscat_s(out, cap, s);
-            found++;
+            SOCKADDR *ip = u->Address.lpSockaddr;
+            if (!ip || u->DadState != IpDadStatePreferred) continue;
+            if (pass % 2 == 0) {
+                if (ip->sa_family != AF_INET || !InetNtopW(AF_INET, &((struct sockaddr_in *)ip)->sin_addr, s, 64) ||
+                    !wcsncmp(s, L"169.254.", 8)) continue;
+            } else {
+                if (v4_only || ip->sa_family != AF_INET6) continue;
+                struct in6_addr *v6 = &((struct sockaddr_in6 *)ip)->sin6_addr;
+                wchar_t plain[INET6_ADDRSTRLEN];
+                if (IN6_IS_ADDR_LINKLOCAL(v6) || IN6_IS_ADDR_UNSPECIFIED(v6) ||
+                    !InetNtopW(AF_INET6, v6, plain, INET6_ADDRSTRLEN)) continue;
+                swprintf(s, 64, L"[%ls]", plain);
+            }
+            bool repeated = false;
+            for (int i = 0; i < found; i++) if (!wcscmp(out[i], s)) repeated = true;
+            if (!repeated) wcscpy_s(out[found++], 64, s);
         }
     }
     if (all) HeapFree(GetProcessHeap(), 0, all);
@@ -189,7 +214,7 @@ static void layout(void) {
     // On a small screen the picture at the top gives way.
     MONITORINFO mi = {.cbSize = sizeof mi};
     GetMonitorInfoW(MonitorFromWindow(A.w, MONITOR_DEFAULTTONEAREST), &mi);
-    int tall = 22 * max(A.lines, 1), rest = 246 + tall + 40 + (A.public_ ? 54 : 0);
+    int tall = 22 * max(A.lines, 1), rest = 292 + tall + 40 + (A.public_ ? 54 : 0);
     int room = (int)((mi.rcWork.bottom - mi.rcWork.top) / s) - rest, top = min(220, max(150, room)), y = top + 18, in = W - 40;
     AT(A.blood, 0, 0, W, top);
     AT(A.name, 20, y, 320, 26), AT(A.line, 20, y + 28, in - 70, 18), AT(A.share, W - 20 - 54, y + 8, 54, 28);
@@ -203,7 +228,8 @@ static void layout(void) {
     AT(A.addrt, 20, y, 120, 22), AT(A.addr, 150, y, in - 130, tall);
     y += tall + 18;
     AT(A.note, 20, y, in, 38);
-    window_size(A.w, W, y + 38 + 18);
+    AT(A.view, 20, y + 44, 225, 36), AT(A.update, 253, y + 44, 187, 36);
+    window_size(A.w, W, y + 96);
     RedrawWindow(A.w, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
     #undef AT
     #undef FONT
@@ -247,10 +273,17 @@ static void look(void) {
     }
     blood_run(A.active && !A.seen && IsWindowVisible(A.w));
     if (A.ticks++ % 5) return;
-    int n = addresses(where, 256, NULL, 0);
+    Address hosts[3];
+    int n = addresses(hosts, 3), port = port_of();
+    wchar_t suffix[16] = L"";
+    if (port != PORT) swprintf(suffix, 16, L":%d", port);
+    *where = 0;
+    for (int i = 0; i < n; i++) {
+        if (i) wcscat_s(where, 256, L"\r\n");
+        wcscat_s(where, 256, hosts[i]);
+        wcscat_s(where, 256, suffix);
+    }
     bool pub = on_public_network(), moved = pub != A.public_ || max(n, 1) != max(A.lines, 1) || !A.ticks;
-    wchar_t port[16] = L"";
-    if (n && port_of() != PORT) swprintf(port, 16, L":%d", port_of()), wcscat_s(where, 256, port);
     if (!n) wcscpy_s(where, 256, L"No network");
     if (wcscmp(where, A.where)) wcscpy_s(A.where, 256, where), SetWindowTextW(A.addr, where);
     A.public_ = pub, A.lines = n;
@@ -293,7 +326,9 @@ static void menu(int x, int y) {
     AppendMenuW(m, MF_STRING | MF_GRAYED, 0, A.text);
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING, ID_OPEN, L"Open Vein");
-    AppendMenuW(m, MF_STRING, ID_PAIR, L"Pair a phone");
+    AppendMenuW(m, MF_STRING, ID_VIEW, L"Connect to another computer");
+    AppendMenuW(m, MF_STRING, ID_PAIR, L"Pair and manage devices");
+    AppendMenuW(m, MF_STRING, ID_UPDATE, L"Check for updates");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING, ID_QUIT, L"Hide this icon until the next sign-in");
     SetMenuDefaultItem(m, ID_OPEN, FALSE);
@@ -317,12 +352,14 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
         A.share = KID(L"BUTTON", L"Share this PC", WS_TABSTOP | BS_CHECKBOX, ID_SHARE);
         A.net = KID(L"STATIC", L"Public network: Windows blocks Vein. If it is yours, make it private.", 0, ID_NET);
         A.netgo = KID(L"BUTTON", L"SETTINGS", WS_TABSTOP | BS_PUSHBUTTON, ID_NETGO);
-        A.pairt = KID(L"STATIC", L"Pair a phone", 0, ID_PAIRT);
+        A.pairt = KID(L"STATIC", L"Pair a device", 0, ID_PAIRT);
         A.pairl = KID(L"STATIC", PAIR_HERE, 0, ID_PAIRL);
         A.pair = KID(L"BUTTON", L"PAIR", WS_TABSTOP | BS_PUSHBUTTON, ID_PAIR);
         A.addrt = KID(L"STATIC", L"Address", 0, ID_ADDRT);
         A.addr = KID(L"EDIT", L"", ES_READONLY | ES_MULTILINE | ES_RIGHT, ID_ADDR);
-        A.note = KID(L"STATIC", L"Anyone with the key can see and control this PC. Use Vein on networks you trust.", 0, ID_NOTE);
+        A.note = KID(L"STATIC", L"Use Vein on networks you trust. Give each person and device their own invitation.", 0, ID_NOTE);
+        A.view = KID(L"BUTTON", L"Open the viewer", WS_TABSTOP | BS_PUSHBUTTON, ID_VIEW);
+        A.update = KID(L"BUTTON", L"Check for updates", WS_TABSTOP | BS_PUSHBUTTON, ID_UPDATE);
         A.taskbar = RegisterWindowMessageW(L"TaskbarCreated");
         A.left = GetTickCount64() - 120000;
         wcscpy_s(A.text, 200, L"Starting");
@@ -363,7 +400,8 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
     case WM_CTLCOLORBTN: return (LRESULT)A.ground;
     case WM_NOTIFY: {
         const NMHDR *n = (const NMHDR *)b;
-        if (n->code == NM_CUSTOMDRAW && (n->hwndFrom == A.share || n->hwndFrom == A.pair || n->hwndFrom == A.netgo))
+        if (n->code == NM_CUSTOMDRAW && (n->hwndFrom == A.share || n->hwndFrom == A.pair || n->hwndFrom == A.netgo ||
+                                         n->hwndFrom == A.view || n->hwndFrom == A.update))
             return button_paint((const NMCUSTOMDRAW *)b, &A.f, n->hwndFrom == A.share ? SWITCH : n->hwndFrom == A.pair ? STAMP : INK, A.on);
         break;
     }
@@ -376,6 +414,18 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
             return 0;
         }
         case ID_NETGO: ShellExecuteW(w, NULL, L"ms-settings:network-status", NULL, NULL, SW_SHOWNORMAL); return 0;
+        case ID_VIEW: {
+            wchar_t path[MAX_PATH];
+            DWORD n = GetModuleFileNameW(NULL, path, MAX_PATH);
+            wchar_t *p = n && n < MAX_PATH ? wcsrchr(path, L'\\') : NULL;
+            if (!p || wcscpy_s(p + 1, MAX_PATH - (p + 1 - path), L"VeinViewer.exe") ||
+                (INT_PTR)ShellExecuteW(w, L"open", path, NULL, NULL, SW_SHOWNORMAL) <= 32)
+                MessageBoxW(w, L"Could not open Vein Remote. Reinstall the current Windows package.", L"Vein", MB_ICONERROR);
+            return 0;
+        }
+        case ID_UPDATE:
+            ShellExecuteW(w, L"open", L"https://github.com/blooddownunder/vein/releases/latest", NULL, NULL, SW_SHOWNORMAL);
+            return 0;
         case ID_OPEN: show(); return 0;
         case ID_QUIT: DestroyWindow(w); return 0;
         case IDCANCEL: ShowWindow(w, SW_HIDE); blood_run(false); return 0;
@@ -425,7 +475,9 @@ int WINAPI wWinMain(HINSTANCE me, HINSTANCE old, PWSTR args, int how) {
         if (!wcsstr(args, L"--tray")) PostMessageW(there, WM_COMMAND, ID_OPEN, 0);
         return 0;
     }
-    if (!window_make(me, CLASS, L"Vein", proc, W, 520)) return 1;
+    wchar_t title[64];
+    swprintf(title, 64, L"Vein %hs", VEIN_RELEASE);
+    if (!window_make(me, CLASS, title, proc, W, 580)) return 1;
     if (!wcsstr(args, L"--tray")) show();
     MSG m;
     while (GetMessageW(&m, NULL, 0, 0) > 0) if (!IsDialogMessageW(A.w, &m)) TranslateMessage(&m), DispatchMessageW(&m);

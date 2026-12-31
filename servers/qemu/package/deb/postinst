@@ -3,6 +3,7 @@ set -e
 [ "$1" = configure ] || exit 0
 getent group kvm >/dev/null || groupadd --system kvm
 getent group render >/dev/null || groupadd --system render
+systemd-sysusers /usr/lib/sysusers.d/vein.conf
 install -d -m 700 /etc/vein /var/lib/vein
 /usr/lib/systemd/systemd-sysctl /usr/lib/sysctl.d/60-vein.conf >/dev/null 2>&1 || true
 # Older libvirt profiles read only the "local" file.
@@ -22,4 +23,4 @@ if [ -d /run/systemd/system ]; then
         systemctl is-active -q "${s%.socket}.service" || systemctl restart "$s" || true
     done
 fi
-[ -n "$2" ] || echo "Vein is installed. Give a VM a display with: vein attach VM"
+[ -n "$2" ] || echo "Vein is installed. Give a VM a display with: vein setup VM"

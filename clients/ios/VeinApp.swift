@@ -1,4 +1,6 @@
 import SwiftUI
+import AVFoundation
+import VisionKit
 
 @main
 struct VeinApp: App {
@@ -12,20 +14,52 @@ struct VeinApp: App {
 struct ConnectionsScreen: View {
     @EnvironmentObject private var store: ConnectionStore
     @Environment(\.verticalSizeClass) private var height
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var scene
     @State private var open: Connection?
     @State private var editing: Connection?
+    @State private var pasted: PairingLink?
+    @State private var scanHint: NearbyDisplay?
+    @State private var scanning = false
+    @State private var cameraHelp = false
+    @State private var help = false
 
-    private var resting: Bool { open != nil || editing != nil || scene != .active }
+    private var resting: Bool { open != nil || editing != nil || scanning || help || scene != .active }
+    private var compact: Bool { height == .compact || typeSize.isAccessibilitySize }
+
+    private var scanButton: some View {
+        Button("Scan code", systemImage: "qrcode.viewfinder") { Task { await scan() } }
+            .buttonStyle(StampButton()).accessibilityIdentifier("pair-scan")
+    }
+
+    private var pasteButton: some View {
+        PasteButton(payloadType: String.self) { strings in
+            pasted = PairingLink(text: strings.first ?? "")
+        }
+        .accessibilityLabel("Paste invitation").accessibilityIdentifier("pair-paste")
+    }
+
+    private var nearbyButton: some View {
+        Button("Nearby", systemImage: "network") { help = true }
+            .buttonStyle(PlainInkButton()).accessibilityIdentifier("pair-nearby")
+    }
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                Masthead(paused: resting, size: height == .compact ? 52 : 84)
-                    .frame(height: height == .compact ? 170 : 330)
+                Masthead(paused: resting, size: compact ? 52 : 84, compact: compact)
+                    .frame(height: height == .compact ? 92 : compact ? 150 : 240)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 14) { scanButton; pasteButton; nearbyButton }
+                    HStack(spacing: 8) { scanButton; pasteButton.labelStyle(.iconOnly); nearbyButton.labelStyle(.titleOnly) }
+                    HStack(spacing: 14) { scanButton; pasteButton; nearbyButton }.labelStyle(.iconOnly)
+                }
+                .padding(.horizontal, 12).padding(.bottom, 8)
                 List {
                     ForEach(store.list) { c in
-                        Button { open = c } label: { ConnectionRow(connection: c).padding(.vertical, 10).contentShape(.rect) }
+                        Button {
+                            if KeyStore.get(c.id) == nil { editing = c } else { open = c }
+                        } label: { ConnectionRow(connection: c).padding(.vertical, 10).contentShape(.rect) }
                             .buttonStyle(.plain)
                             .accessibilityIdentifier("connection-\(c.name)")
                             .swipeActions {
@@ -38,21 +72,53 @@ struct ConnectionsScreen: View {
                     }
                 }
                 .listStyle(.plain).scrollContentBackground(.hidden)
-                .overlay { if store.list.isEmpty { NoConnections() } }
-                WrittenInBlood().frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.vertical, 8)
+                .overlay {
+                    if store.list.isEmpty {
+                        ScrollView { NoConnections(compact: compact).frame(maxWidth: .infinity) }
+                            .defaultScrollAnchor(.center, for: .alignment)
+                    }
+                }
+                if !compact {
+                    WrittenInBlood().frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.vertical, 8)
+                }
             }
             .ignoresSafeArea(edges: .top)
             .background { Tide(paused: resting) }
             .toolbar { Button("Add connection", systemImage: "plus") { editing = Connection() }.tint(Blood.bone) }
             .toolbarBackground(.hidden, for: .navigationBar)
             .sheet(item: $editing) { ConnectionEditor(connection: $0) }
-            .fullScreenCover(item: $open) { SessionScreen(connection: $0) }
+            .sheet(isPresented: $help) {
+                ConnectionHelp(pasted: $pasted, edit: { editing = $0 }, connect: { open = $0 },
+                               scan: { hint in Task { await scan(hint) } })
+            }
+            .sheet(isPresented: $scanning) {
+                NavigationStack {
+                    Scan(accept: { pasted = PairingLink($0, nearby: scanHint) }, unavailable: {
+                        scanning = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { cameraHelp = true }
+                    })
+                        .navigationTitle("Scan a Vein code")
+                        .toolbar { Button("Cancel") { scanning = false } }
+                }
+            }
+            .alert("Use Camera or paste a link", isPresented: $cameraHelp) { Button("OK") {} } message: {
+                Text("Open the Camera app, point it at the computer’s Vein code and tap the link. You can also allow Camera access for Vein in Settings.")
+            }
+            .fullScreenCover(item: $open) { SessionScreen(connection: $0, store: store) }
         }
         .tint(Blood.hot)
-        .modifier(Pairing(before: { open = nil; editing = nil }) { open = $0 })
+        .modifier(Pairing(before: { open = nil; editing = nil; scanning = false; help = false }, pasted: $pasted) { open = $0 })
         .onAppear {
             if ProcessInfo.processInfo.environment["VEIN_OPEN"] != nil { open = store.list.first }
         }
+    }
+
+    @MainActor private func scan(_ hint: NearbyDisplay? = nil) async {
+        guard DataScannerViewController.isSupported else { cameraHelp = true; return }
+        let allowed = await AVCaptureDevice.requestAccess(for: .video)
+        guard open == nil, editing == nil, !help else { return }
+        if allowed && DataScannerViewController.isAvailable { scanHint = hint; scanning = true }
+        else { cameraHelp = true }
     }
 }
 
@@ -69,6 +135,7 @@ struct ConnectionEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State var connection: Connection
     @State private var key = ""
+    @State private var saveError = false
 
     private var keyOK: Bool { key.isEmpty ? KeyStore.get(connection.id) != nil : KeyStore.parse(key) != nil }
 
@@ -98,16 +165,15 @@ struct ConnectionEditor: View {
             .autocorrectionDisabled()
             .bloodForm()
             .bloodTitle("Connection")
+            .alert("Unlock Keychain and try again", isPresented: $saveError) { Button("OK") {} }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
-                        connection.host = connection.host.trimmingCharacters(in: .whitespaces)
-                        if !key.isEmpty { KeyStore.set(key, for: connection.id) }
-                        store.put(connection)
+                        guard store.edit(connection, key: key) else { saveError = true; return }
                         dismiss()
                     }
-                    .disabled(connection.host.isEmpty || !(1...65535).contains(connection.port) || !keyOK)
+                    .disabled(!Connection.validHost(connection.host.trimmingCharacters(in: .whitespaces)) || !(1...65535).contains(connection.port) || !keyOK)
                 }
             }
         }

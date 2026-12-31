@@ -5,8 +5,10 @@
 
 static NSInteger seen = -1;
 static NSTimer *timer;
+static uint32_t current;
 
 static void look(void) {
+    if (!current || current != server_clip_session()) return;
     NSPasteboard *b = NSPasteboard.generalPasteboard;
     if (b.changeCount == seen) return;
     seen = b.changeCount;
@@ -24,26 +26,30 @@ static void look(void) {
     }
     if (!d.length || d.length > CLIP_MAX) return;
     server_lock();
-    server_clip(kind, d.bytes, (uint32_t)d.length);
+    server_clip(current, kind, d.bytes, (uint32_t)d.length);
     server_unlock();
 }
 
-void mac_clip_on(bool now) {
+void mac_clip_on(uint32_t session) {
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (!now) {
+        if (current == session) return;
+        current = session;
+        if (!session) {
             [timer invalidate];
             timer = nil;
-        } else if (!timer) {
+        } else {
             // What was copied before the client came stays here.
             seen = NSPasteboard.generalPasteboard.changeCount;
-            timer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *t) { (void)t; look(); }];
+            if (!timer) timer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *t) { (void)t; look(); }];
         }
     });
 }
 
 void mac_clip_put(uint32_t kind, uint8_t *data, uint32_t len) {
+    uint32_t session = server_clip_session();
     NSData *d = [NSData dataWithBytesNoCopy:data length:len freeWhenDone:YES];
     dispatch_async(dispatch_get_main_queue(), ^{
+        if (!session || session != server_clip_session()) return;
         NSPasteboard *b = NSPasteboard.generalPasteboard;
         NSString *s = kind == CLIP_TEXT ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : nil;
         if (kind == CLIP_TEXT && !s) return;

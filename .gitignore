@@ -13,6 +13,10 @@
 *.login
 *.pem
 *.p12
+*.pfx
+*.p8
+*.ipa
+*.xcarchive/
 *.mobileprovision
 .DS_Store
 __pycache__/

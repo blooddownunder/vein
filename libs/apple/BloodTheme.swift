@@ -211,6 +211,7 @@ struct Tide: View {
 /// The top of the connection list: blood, the name, and the line with a heartbeat.
 struct Masthead: View {
     var paused = false, size: CGFloat = 84
+    var compact = false
     var body: some View {
         ZStack(alignment: .bottomLeading) {
             Bleed(paused: paused)
@@ -221,23 +222,32 @@ struct Masthead: View {
                 }
                 .padding(4).inked(size * 0.022).padding(-4)
                 .accessibilityElement(children: .ignore).accessibilityLabel("Vein").accessibilityAddTraits(.isHeader)
-                HStack(spacing: 7) {
-                    Text("remote screens,").font(.blood(15, .subheadline)).foregroundStyle(Blood.bone)
-                    Stamp(text: "freshly drawn")
+                if !compact {
+                    HStack(spacing: 7) {
+                        Text("remote screens,").font(.blood(15, .subheadline)).foregroundStyle(Blood.bone)
+                        Stamp(text: "freshly drawn")
+                    }
+                    .dynamicTypeSize(...DynamicTypeSize.xLarge).accessibilityElement(children: .combine)
                 }
-                .dynamicTypeSize(...DynamicTypeSize.xLarge).accessibilityElement(children: .combine)
             }
-            .padding(.leading, 20).padding(.bottom, 46)
+            .padding(.leading, 20).padding(.bottom, compact ? 16 : 46)
         }
     }
 }
 
 struct NoConnections: View {
+    var compact = false
     var body: some View {
         VStack(spacing: 12) {
-            DropGauge(level: 0).frame(height: 54)
-            Text("NO CONNECTIONS").font(.brand(28, .title)).foregroundStyle(Blood.bone)
-            Text("Add a computer that runs Vein.").font(.blood(15)).foregroundStyle(Blood.dim)
+            if !compact { DropGauge(level: 0).frame(height: 54) }
+            Text("PAIR A COMPUTER").font(.brand(28, .title)).foregroundStyle(Blood.bone)
+            #if os(iOS)
+            Text("Show a code on the computer, then scan it here or with Camera.")
+                .font(.blood(15)).foregroundStyle(Blood.dim).multilineTextAlignment(.center)
+            #else
+            Text("Copy a fresh invitation on the computer, then paste it here.")
+                .font(.blood(15)).foregroundStyle(Blood.dim).multilineTextAlignment(.center)
+            #endif
         }
         .padding()
     }

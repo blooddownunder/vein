@@ -1,6 +1,51 @@
 # State of each part
 
-What has been tried, what has not, and what is missing. "Tested" means tried by us on 25–27 December 2026.
+The 0.2.0 checks below are separate from the earlier platform tests and benchmarks from 25–27 December 2026.
+
+## 0.2.0 candidate
+
+All 52 tests in the Linux regression suite passed on 31 December 2026, including the portable Swift client, the private desktop portal, VM setup and 18 offline release checks. The platform tests below also used disposable VMs and isolated networks.
+
+In a clean Ubuntu 26.04.1 container, an unprivileged source build passed the six Blood codec tests and all 52 regression tests. On Ubuntu 26.04 we also ran the Go 1.25.14 race tests, built the Linux and Windows viewers, exercised the three browser engines and checked HEVC recovery in WebKit.
+
+| Area | Checked locally | Still to check |
+|---|---|---|
+| Shared displays | Local clients and synthetic desktop: independent pairing, three viewers, exact pixels, loss repair, permissions, clipboard, late audio joins, handover and revocation. Held input releases under delayed acknowledgements | Mixed physical devices on Wi-Fi |
+| Phone and laptop together | Paired the Swift session code on Linux with each of Chromium, Firefox and WebKit on the same UDP display. Watched together, transferred control and restarted the server. Reconnection respected the current controller. Revoking the phone left the laptop able to reconnect with its saved key | An iPhone and laptop on the same LAN |
+| Browser viewer | Go race tests. Source and packaged viewers in Chromium 161, Firefox 162 and WebKit 27.2 on Linux: interrupted pairing and WebAssembly download, tab reload, control, viewing, pointer and buttons, resizing, handover, revocation, saved reconnect, address changes and server restart. Separate Linux and Windows launches sharing a saved pairing | System browsers on physical devices |
+| Discovery | The packaged viewer found all 15 packaged VM advertisements twice on each isolated IPv4, IPv6 and dual-stack LAN. Also checked split DNS-SD replies, address hints, networks without a default route and opt-in Windows advertising | Bonjour on Apple devices, mixed physical networks |
+| Browser HDMI | WebKit with GStreamer decoded real HEVC key and predicted pictures from synthetic HDMI input through the packaged NanoKVM server source and Linux viewer. Recovered after lost video and a dropped repair request, shared a live capture, delivered keyboard input and reconnected a viewer. The tested Chromium and Firefox builds lacked HEVC support. All three engines checked decoder failures and refusal before pairing when HEVC is unavailable | HDMI from a physical NanoKVM, other OS and browser decoder combinations |
+| Linux setup | Debian and per-user installs, upgrade, preservation and explicit reset of sharing options, and removal. Debian 13 VM with Sway: systemd settings preserved on reinstall, 1280×720 capture, IPv6 to IPv4 fallback, interrupted pairing, saved reconnect and refusal to print credentials while connected | Physical desktops and more Wayland compositors |
+| From download to reconnect | Installed the LAN preview packages in fresh Debian 13 guests with Sway 1.10.1. Chromium and Firefox each passed on IPv4, IPv6 and dual-stack networks. Checked the launchers, diagnostics, opt-in discovery, QR pairing, three independent devices, exact pixels, keyboard and pointer input, view-only restrictions, resizing, takeover, individual revocation, saved reconnect, service restart, recovery after a network drop and removal | Independent machines on a physical LAN |
+| Linux upgrades | On a private Sway 1.11 desktop, the 0.2.0 SDL client and browser helper connected to the published 0.1.1 server. The 0.1.1 client and a 0.2.0 viewer shared the upgraded server while the display changed from 800×600 to 640×480. Both captured every pixel correctly. Verified saved reconnect, typing, clicks and revocation of the original key across a restart | Other compositor versions and physical displays |
+| GNOME and KDE | Installed the desktop package in separate Debian 13 VMs with GNOME Shell 48.7 and KWin 6.3.6, virtual displays and PipeWire 1.4.2. Verified Cancel, retry and blocked pairing before consent. Restarting the service reused the saved permission and device key. The controller and viewer stayed connected through two resolution changes. Pointer input was accurate at 125% scaling. GNOME’s sharing indicator and KDE’s **End** action each disconnected both clients and cleared the permission token | Physical GPUs and several monitors with this build |
+| VM hosts | Disposable Debian 13 (libvirt) and Proxmox VE 9.3.1 guests: live upgrade from 0.1.1, offline setup, address changes and live detach without stopping QEMU. On libvirt, detach ended both managed and shared-key sessions, stopped discovery and allowed a fresh attachment. Unrelated QEMU arguments survived sound-card changes and purge. On nested Proxmox, verified VM pixels, independent pairing, busy, viewing, takeover, revocation, saved reconnect, IPv6 and restoration of the previous console settings | New pairing flow on a physical Proxmox installation |
+| Windows | Native x64 build and unsigned MSI in a Windows 11 VM. Three WebSocket connections to the installed viewer and service: desktop pixels, busy, viewing, takeover, revocation and saved reconnect. IPv4/IPv6 address selection, DNS-SD enabled and disabled, 0.1.1 upgrade, shortcuts, diagnostics, reinstall, repair and removal. Verified the viewer and notices in the standalone ZIP match the installed files byte for byte | Distribution signing and physical machines |
+| Apple project | Extracted the local Apple source ZIP, ran the six codec tests and generated all three app targets and the UI test scheme using XcodeGen 2.49.1. Checked the generated plists, version and build settings, empty connection presets, iPhone privacy manifest and target membership of fonts and Metal shaders. Tested the package verifier against sample bundles, including missing shaders and keyboard maps and a changed font | Native Xcode builds, signed app contents, mounted DMG, notarisation, IPA export and TestFlight |
+| Apple sessions | Swift 6.2.3 on Linux parsed all targets and UI tests. Decoded terminal QR codes with ZXing and paired the Swift client to a local display. Tested pasted invitations, migration, replacement, rapid reopen, watch, request control, takeover, paste cancellation, saved edits and restart recovery. Simulated failed frame uploads and verified retry and input gating. The simulator’s loopback fixture passed 20 consecutive handovers between a portable Swift client and a second client on Linux with substitute Apple services | iOS simulator, Keychain, Metal, VideoToolbox, camera scanning and physical devices |
+| Apple interoperability | Thirteen Linux checks passed with the app’s Swift and C networking code linked to Apple’s Swift Crypto 3.12.3. Tested Swift Crypto and OpenSSL clients and servers together, then Swift Crypto on both sides. Covered pairing, simultaneous viewers, picture repair, handover, saved reconnect, lost disconnect messages with all viewer slots occupied and revocation | Native CryptoKit and Apple SDK builds on a Mac |
+| NanoKVM | Shared capture, account roles, Go race tests and browser build. RISC-V emulation, HEVC and audio interop, installation, upgrade, startup recovery and stock rollback | The multi-device build on an SG2002 board |
+| Downloads | Tested the published 0.1.1 snapshot, a private 0.2.0 candidate and a simulated 0.2.0 release in Chromium, Firefox and WebKit. Checked desktop and mobile layouts, keyboard navigation, copying commands and links without JavaScript. A download stayed open across a preview refresh. An altered setup script failed verification and left the previous preview and public build intact | Signed GitHub draft, public release and site deployment |
+| Private LAN preview | Fetched all 13 package and metadata files and 18 guides over HTTP. Compared the separate Apple ZIP with its checksum and all 113 source files. Chromium copied the four LAN commands. In a disposable container, each command downloaded and verified both files. The viewer installed and uninstalled under an unprivileged account. VM and NanoKVM setup stopped at empty target prompts, and desktop setup refused to run without Wayland | A signed public release over HTTPS |
+| Copied commands | PowerShell 7.7.1 on Linux verified both versions of the MSI and the 0.2.0 viewer ZIP and rejected damaged or missing files. Bash, zsh and dash each verified the Apple ZIP, installed the Linux viewer offline, checked its version and removed it. Tested all four public setup commands with simulated downloads, including cancelled VM and board prompts | Published 0.2.0 downloads, Windows PowerShell and macOS Terminal |
+
+We ran the six Debian browser and network combinations three times, including two runs with `tests/desktop/run.sh`. Discovery took about 1.8–1.9 seconds. The first picture arrived 67–95 ms after confirming a decoded QR invitation and 51–108 ms after selecting a saved computer in a newly launched viewer. The two users ran in separate network namespaces on the same VM with no external network. These times exclude scanning the code and launching the browser. Physical network and device performance will vary.
+
+During a network drop the display may still hear the client after the client has stopped hearing the display. An early reconnect could then report **In use** because the previous session still occupied the controller slot. The browser and Swift clients now allow that session to expire during automatic recovery. We tested an interrupted idle connection in all three browsers and dropped every disconnect packet during a quick background and foreground cycle in the Swift client. A different device that acquired control during an outage kept it.
+
+With all three viewer slots occupied, an interrupted viewer reconnected automatically while the other two continued watching. We checked this in Chromium, Firefox, WebKit and the portable Swift client. A fourth viewer connecting manually got an immediate limit message and kept its pairing for later.
+
+The packaged portal test runs on Debian 13. It caught a failure where the first viewer received a picture, but the next viewer connected to a blank screen. The test now checks that the replacement PipeWire stream carries traffic. It also checks that the `ConnectToEIS` input connection survives a viewer reconnect and closes on Stop. Other cases cover the older D-Bus fallback, permission refusal, locking, unlocking and missing streams.
+
+On headless Sway 1.11, starting a second capture with the 0.1.1 server could close the desktop when Vein replaced the only pointer. The 0.2.0 server keeps that pointer across connections and creates a replacement before releasing the old one when the display changes. `tests/upgrade.sh` uses a fresh 0.1.1 process for each client and checks repeated connections to the same 0.2.0 server.
+
+On GNOME and KDE, we changed the shared display from 1280×800 to 1024×768, typed into a full-screen app and clicked at (930, 660). The app received the exact text and coordinates. After returning to 1280×800, both clients’ captured pictures matched the original byte for byte. KDE briefly included the pointer in the picture until it moved.
+
+At 125% scaling, the viewer showed 1600×1200 pixels and the desktop app used 1280×960 logical coordinates. All five pointer checks passed on both desktops, including (0, 0) → (0, 0), (1500, 1125) → (1200, 900) and the bottom-right pixel (1599, 1199) → (1279, 959).
+
+Only [published releases](https://github.com/blooddownunder/vein/releases) are public downloads. Release automation requires separate credentials and approval.
+
+The following platform results and measurements are from the earlier builds.
 
 ## VM hosts
 
@@ -46,11 +91,10 @@ The board sends full-screen HEVC. It targets up to 1080p at 30 fps; the VM measu
 ## Missing
 
 - An outside review of the handshake. It is our own design using standard cryptographic libraries.
-- A key per device, which can be revoked, and a pairing code that expires. Today the code carries the one key.
 - A frozen protocol. Version 1 can still change, so use a server and a client of the same version.
-- Ready-made downloads: an apt repository, a signed Windows installer, a notarised Mac app, and the iPhone app in the App Store.
+- An apt repository and public App Store distribution. Windows and Apple distribution packages need the publisher's signing identities.
 - A server that survives its own restart. When `veind` stops, the VM has no screen until it is powered off and on, because QEMU does not reconnect.
-- A browser client. The codec already builds for WebAssembly; the connection would need WebTransport beside UDP.
+- Browser audio and shared clipboard. The browser viewer currently uses a local UDP helper.
 
 ## Measured
 

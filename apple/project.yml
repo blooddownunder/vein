@@ -8,14 +8,14 @@ settings:
     CODE_SIGN_STYLE: Automatic
     SWIFT_VERSION: "5.0"
     CLANG_WARN_COMMA: NO
-    MARKETING_VERSION: "1.0"
-    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "${VEIN_VERSION_NAME}"
+    CURRENT_PROJECT_VERSION: "${VEIN_BUILD_NUMBER}"
 targets:
   Vein:
     type: application
     platform: iOS
     sources:
-      - { path: ../clients/ios, excludes: [UITests] }
+      - { path: ../clients/ios, excludes: [UITests, README.md] }
       - ../libs/client
       - ../libs/apple
       - ../assets/fonts
@@ -41,7 +41,9 @@ targets:
         CFBundleURLTypes: [{ CFBundleURLName: co.upcastr.vein.pair, CFBundleURLSchemes: [vein] }]
         UILaunchScreen: { UIColorName: Ground }
         UIUserInterfaceStyle: Dark
-        NSLocalNetworkUsageDescription: Vein connects to your virtual machines on this network.
+        NSLocalNetworkUsageDescription: Vein discovers and connects to your computers on this network.
+        NSBonjourServices: ["_vein._udp"]
+        NSCameraUsageDescription: Vein reads the pairing code shown on your computer.
         VeinHost: "${VEIN_HOST}"
         VeinName: "${VEIN_NAME}"
         CADisableMinimumFrameDurationOnPhone: true
@@ -51,7 +53,7 @@ targets:
     type: application
     platform: macOS
     sources:
-      - ../clients/macos
+      - { path: ../clients/macos, excludes: [README.md] }
       - ../libs/client
       - ../libs/apple
       - ../assets/fonts
@@ -61,7 +63,7 @@ targets:
         PRODUCT_NAME: Vein
         PRODUCT_BUNDLE_IDENTIFIER: co.upcastr.vein.mac
         SWIFT_OBJC_BRIDGING_HEADER: ../libs/apple/Bridging.h
-        HEADER_SEARCH_PATHS: ["$(SRCROOT)/lib", "$(SRCROOT)/../libs/client", "$(SRCROOT)/../libs/common"]
+        HEADER_SEARCH_PATHS: ["$(SRCROOT)/../build", "$(SRCROOT)/../libs/client", "$(SRCROOT)/../libs/common"]
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         GCC_OPTIMIZATION_LEVEL[config=Debug]: "2"
@@ -76,7 +78,8 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleURLTypes: [{ CFBundleURLName: co.upcastr.vein.pair, CFBundleURLSchemes: [vein] }]
         LSApplicationCategoryType: public.app-category.utilities
-        NSLocalNetworkUsageDescription: Vein connects to your virtual machines on this network.
+        NSLocalNetworkUsageDescription: Vein discovers and connects to your computers on this network.
+        NSBonjourServices: ["_vein._udp"]
         VeinHost: "${VEIN_HOST}"
         VeinName: "${VEIN_NAME}"
   VeinServer:
@@ -87,18 +90,19 @@ targets:
       - ../libs/client/Crypto.swift
       - ../libs/apple/Blood.metal
       - ../libs/apple/BloodTheme.swift
-      - ../libs/apple/Resources
+      - ../libs/apple/Resources/Licenses.txt
       - ../assets/fonts
       - ../clients/macos/Assets.xcassets
-      - { path: ../libs/server, includes: [server.c, plat.c, nv12.c, videnc_vt.c] }
+      - { path: ../libs/server, includes: [server.c, devices.c, plat.c, nv12.c, videnc_vt.c] }
       - ../libs/common/seal_sys.c
     dependencies: [{ sdk: VideoToolbox.framework }, { sdk: CoreMedia.framework }, { sdk: CoreVideo.framework }, { sdk: ScreenCaptureKit.framework }, { sdk: IOKit.framework }]
     settings:
       base:
         PRODUCT_NAME: Vein Server
+        GCC_PREPROCESSOR_DEFINITIONS: ['$(inherited)', 'VEIN_RELEASE=\"$(MARKETING_VERSION)\"']
         PRODUCT_BUNDLE_IDENTIFIER: co.upcastr.vein.server
         SWIFT_OBJC_BRIDGING_HEADER: ../servers/macos/app/Bridging.h
-        HEADER_SEARCH_PATHS: ["$(SRCROOT)/lib", "$(SRCROOT)/../servers/macos", "$(SRCROOT)/../libs/server", "$(SRCROOT)/../libs/common"]
+        HEADER_SEARCH_PATHS: ["$(SRCROOT)/../build", "$(SRCROOT)/../servers/macos", "$(SRCROOT)/../libs/server", "$(SRCROOT)/../libs/common"]
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         CLANG_ENABLE_OBJC_ARC: YES
@@ -115,6 +119,7 @@ targets:
         LSApplicationCategoryType: public.app-category.utilities
         LSUIElement: true
         NSLocalNetworkUsageDescription: Vein Server lets your own devices see and control this Mac over your network.
+        NSBonjourServices: ["_vein._udp"]
   VeinUITests:
     type: bundle.ui-testing
     platform: iOS

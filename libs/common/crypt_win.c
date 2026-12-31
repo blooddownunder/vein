@@ -6,6 +6,17 @@
 #include <string.h>
 #include "crypt.h"
 
+// Some MinGW header sets omit these Windows 10 CNG identifiers.
+#ifndef BCRYPT_ECDH_ALGORITHM
+#define BCRYPT_ECDH_ALGORITHM L"ECDH"
+#endif
+#ifndef BCRYPT_ECC_CURVE_NAME
+#define BCRYPT_ECC_CURVE_NAME L"ECCCurveName"
+#endif
+#ifndef BCRYPT_ECC_CURVE_25519
+#define BCRYPT_ECC_CURVE_25519 L"curve25519"
+#endif
+
 static BCRYPT_ALG_HANDLE x25519, aes, hmac;
 static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
 

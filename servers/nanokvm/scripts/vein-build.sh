@@ -52,14 +52,17 @@ BLOOD_VERIFY=1 bash scripts/vein-core.sh riscv64
 bash scripts/vein-interop.sh
 bash scripts/vein-web.sh
 
-docker run --rm -u 1001:1001 -v "$root:/src:ro" --entrypoint bash "$builder" \
-    /src/scripts/vein-vision.sh > "$out/vision.tar" 2> "$out/vision.log" || {
+# Send only the tracked SDK inputs. The SDK owner (1001) is often different
+# from the build user and must not need access to the host's private checkout.
+git archive "$(git write-tree)" scripts/vein-vision.sh support/sg2002/{additional,build,kvm_vision_test} server/dl_lib |
+    docker run --rm -i --network=none -u 1001:1001 --entrypoint bash "$builder" \
+    -ec 'cd /tmp; tar -xf -; bash scripts/vein-vision.sh' > "$out/vision.tar" 2> "$out/vision.log" || {
     tail -60 "$out/vision.log" >&2
     exit 1
 }
 tar -xf "$out/vision.tar" -C "$out/lib" libkvm.so libkvm_mmf.so
 mkdir -p "$out/go-cache"
-docker run --rm -u "$(id -u):$(id -g)" -v "$root:/src:ro" -v "$out:/src/build/vein" \
+docker run --rm --network=none -u "$(id -u):$(id -g)" -v "$root:/src:ro" -v "$out:/src/build/vein" \
     -v "$(go env GOMODCACHE):/go/pkg/mod:ro" \
     -e GOPATH=/go -e GOPROXY=off -e HOME=/tmp -e GOCACHE=/src/build/vein/go-cache \
     --entrypoint bash "$builder" /src/scripts/vein-server.sh

@@ -31,7 +31,7 @@ void plat_wait(pthread_cond_t *c, pthread_mutex_t *m, uint64_t until) {
 }
 
 void plat_nap(uint32_t us) {
-    static __declspec(thread) HANDLE timer;
+    static _Thread_local HANDLE timer;
     if (!timer) timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     LARGE_INTEGER due = {.QuadPart = -(LONGLONG)us * 10};
     if (timer && SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) WaitForSingleObject(timer, INFINITE);
@@ -132,8 +132,8 @@ bool plat_udp(Sock *out, const char *host, int port, char *why, size_t why_len) 
         return false;
     }
     Sock s = v4 ? NONE : socket(AF_INET6, SOCK_DGRAM, 0);
-    if (s == NONE) {
-        // An IPv4 address, or a system without IPv6.
+    if (s == NONE && (v4 || !host)) {
+        // Only the default all-address listener can fall back from IPv6.
         v4 = true;
         s = socket(AF_INET, SOCK_DGRAM, 0);
     }

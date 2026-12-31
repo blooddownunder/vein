@@ -42,7 +42,7 @@ riscv64-unknown-linux-musl-gcc -march=rv64gc -mabi=lp64d -shared -fPIC -I/includ
     -O2 /fixture.c -o /fixture.so
 
 timeout 45 python3 - <<'PY'
-import json, re, subprocess, time, urllib.request, urllib.error
+import json, re, secrets, subprocess, time, urllib.request, urllib.error
 from pathlib import Path
 
 stream = Path('/input.hevc').read_bytes()
@@ -59,11 +59,17 @@ devices = [Path('/dev/hidg' + str(i)) for i in range(3)]
 keyboard = bytes.fromhex('0100000000000000 0100040000000000 0100000000000000 0000000000000000')
 mouse = bytes.fromhex('00d204ff7f00 01d204ff7f00 01d204ff7fff 00d204ff7f00')
 host = '192.168.1.50'
-prefix = 'vein://' + host + ':4900?name=NanoKVM&key='
+prefix = 'vein://' + host + ':4900?name=NanoKVM&invite='
 # Legacy command still loads the shipped libraries without opening hardware.
 invite = subprocess.check_output(server + ['vein-pair', 'viewer', host], text=True)
-assert prefix + json.loads(pair.read_text())['key'] in invite
+assert prefix + json.loads(pair.read_text())['devices'][0]['key'] in invite
 pair.unlink()
+invite = subprocess.check_output(server + ['vein-pair', 'operator', host, '--view-only'], text=True)
+assert '&role=view' in invite and not json.loads(pair.read_text())['devices'][0]['control']
+pair.unlink()
+Path('/run/avahi-daemon').mkdir(exist_ok=True)
+Path('/run/avahi-daemon/pid').touch()
+announcement = Path('/etc/avahi/services/vein-remote.service')
 origin = 'http://127.0.0.1'
 browser = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
 def api(method, data=None, path='/api/vein/pairing'):
@@ -97,13 +103,14 @@ try:
         assert 'immutable' in response.headers['Cache-Control']
         desktop = re.search(rb'assets/desktop-[\w-]+\.js', response.read()).group().decode()
     ui = browser.open(origin + '/' + desktop).read()
-    assert b'/api/vein/pairing' in ui and b'/api/vein/audio' in ui
+    assert all(b'/api/vein/' + path in ui for path in (b'pairing', b'audio', b'discovery'))
     # Synthetic test-only-password encoded by the stock web login form.
     api('POST', {'username': 'owner', 'password':
         'U2FsdGVkX18i2qcZ1pb101EWc%2Feo0CzPwYrqq7bFEpmd36DHNiIOObNSriXVL53%2F'}, '/api/auth/login')
     settings = api('GET')
     assert settings['audio'] == dict(enabled=False, ready=False)
     state = settings['state']
+    assert state['version'] == Path('VEIN_VERSION').read_text().strip()
     assert not state['saved']
     previous = None
     for user in ['operator', 'viewer']:
@@ -111,16 +118,29 @@ try:
             device.write_bytes(b'')
         control = user == 'operator'
         result = api('POST', dict(revision=state['revision'], user=user, host=host, control=control))
-        p = json.loads(pair.read_text())
+        p = json.loads(pair.read_text())['devices'][-1]
+        assert result['deviceId'] == p['id']
         assert p['control'] == control and pair.stat().st_mode & 0o777 == 0o600
-        assert result['invitation'] == prefix + p['key'] and p['key'] != previous
+        role = 'control' if control else 'view'
+        assert result['invitation'] == prefix + p['key'] + '&role=' + role + '&video=hevc' and p['key'] != previous
         previous = p['key']
         status = api('GET')
         assert p['key'] not in json.dumps(status)
         state = status['state']
         assert state == result['state'] and state['active'] == dict(user=user, control=control)
-        Path('/key').write_bytes(bytes.fromhex(p['key']))
-        subprocess.run(['/client', '4900', '/key', '/received.hevc'], timeout=9, check=True)
+        if control:
+            assert state['discoveryAvailable'] and not state['discoverable']
+            state = api('POST', dict(revision=state['revision'], enabled=True), '/api/vein/discovery')['state']
+            assert state['discoverable']
+            record = announcement.read_text()
+            assert '_vein._udp' in record and 'version=' + state['version'] in record and p['key'] not in record
+        permanent = secrets.token_bytes(32)
+        Path('/key').write_bytes(permanent + bytes.fromhex(p['key']))
+        subprocess.run(['/client', '4900', '/key', '/received.hevc', role], timeout=9, check=True)
+        paired = json.loads(pair.read_text())['devices']
+        assert paired[-1]['key'] == permanent.hex() and 'expires' not in paired[-1]
+        assert len(paired) == (1 if control else 2)
+        assert permanent.hex() not in json.dumps(api('GET'))
         assert Path('/received.hevc').read_bytes() == stream
         Path('/received.hevc').unlink()
         deadline = time.monotonic() + 5
@@ -132,12 +152,14 @@ try:
         written = [d.read_bytes() for d in devices]
         assert written == expected, written
         print('C906 server: web pairing, video and HID passed for', user)
+    state = api('DELETE', {'revision': state['revision'], 'id': paired[0]['id']})['state']
+    assert len(state['devices']) == 1 and state['devices'][0]['user'] == 'viewer'
     assert not api('DELETE', {'revision': state['revision']})['state']['saved']
-    assert not pair.exists() and not api('GET')['state']['saved']
+    assert not pair.exists() and not api('GET')['state']['saved'] and not announcement.exists()
     proc.terminate()
     logs, _ = proc.communicate(timeout=6)
     assert proc.returncode == 0 and previous not in logs, 'shutdown or log privacy failed'
-    print('C906 server: embedded site, login, live key rotation, unpair and shutdown passed')
+    print('C906 server: embedded site, login, claims, individual revoke, unpair and shutdown passed')
 finally:
     if proc.poll() is None:
         proc.kill()

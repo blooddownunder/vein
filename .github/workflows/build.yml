@@ -2,29 +2,220 @@ name: Build
 on:
   push: { branches: [main] }
   pull_request:
+  workflow_call:
+    inputs:
+      distribution: { type: boolean, default: false }
 permissions: { contents: read }
+env:
+  BLOOD_TOOLCHAIN: local
+  BLOOD_JOBS: '4'
 jobs:
   linux:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
-      - name: Install Blood
-        env: { V: 0.0.27 }
-        run: |
-          mkdir "$RUNNER_TEMP/blood" && cd "$RUNNER_TEMP/blood"
-          u=https://github.com/anomalyco/blood/releases/download/v$V f=blood-$V-linux-x86_64.tar.gz
-          curl -fsSLO "$u/$f" && curl -fsSLO "$u/SHA256SUMS.txt"
-          grep " .*$f\$" SHA256SUMS.txt | sha256sum -c
-          tar -xzf "$f" && echo "$PWD" >> "$GITHUB_PATH"
-      - name: Install libraries
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with: { go-version: '1.25.x', cache: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with: { node-version: '24' }
+      - run: tools/blood.sh "$RUNNER_TEMP/blood"
+      - name: Install libraries and browsers
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq clang libssl-dev libsdl2-dev libwayland-dev libxkbcommon-dev libpipewire-0.3-dev libsystemd-dev libei-dev
-      - run: cd libs/codec && blood test
-      - run: python3 -m unittest discover -s tests -p 'test_libvirt.py'
-      - run: ./build.sh codec
-      - run: ./build.sh qemu
-      - run: ./build.sh linux
-      - run: ./build.sh cli
-      - run: ./build.sh drive
-      - run: tools/deb.sh
+          sudo apt-get install -y -qq clang lld-21 libssl-dev libsdl2-dev libwayland-dev libwayland-bin libxkbcommon-dev libpipewire-0.3-dev libsystemd-dev libei-dev dbus-daemon python3-dbus python3-gi pipewire-bin libpipewire-0.3-modules zxing-cpp-tools
+          npm install --ignore-scripts --no-fund --no-audit --prefix "$RUNNER_TEMP/browser" playwright-core@1.66.1
+          node "$RUNNER_TEMP/browser/node_modules/playwright-core/cli.js" install --only-shell chromium
+          node "$RUNNER_TEMP/browser/node_modules/playwright-core/cli.js" install --with-deps firefox webkit
+          echo "NODE_PATH=$RUNNER_TEMP/browser/node_modules" >> "$GITHUB_ENV"
+      - name: Codec, servers, SDL, enrollment, sharing and VM configuration
+        run: |
+          (cd libs/codec && blood test)
+          for step in codec qemu linux cli drive access; do ./build.sh "$step"; done
+          tests/apple-session.sh
+          python3 -m unittest discover -s tests -v
+      - name: Browser viewer, real UDP and reconnect in Chromium, Firefox and WebKit
+        run: |
+          (cd clients/web && go test -race ./... && go vet ./...)
+          ./build.sh web
+          for engine in chromium firefox webkit; do
+            VEIN_BROWSER="$engine" timeout 120 node tests/web.cjs
+          done
+          GOOS=windows GOARCH=amd64 ./build.sh web
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-viewer
+          path: build/VeinViewer.exe
+          if-no-files-found: error
+          retention-days: 1
+      - name: Test packages in an isolated container
+        run: |
+          tools/linux.sh
+          tests/packages.sh
+      - name: Connect the published 0.1.1 client and server to the new Linux package
+        run: bash tests/upgrade.sh
+      - name: Discover packaged VM displays on isolated IPv4, IPv6 and dual-stack LANs
+        run: bash tests/discovery.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: deliver-linux
+          path: |
+            build/vein*.deb
+            build/vein-*-linux-x86_64.tar.gz
+            build/vein-setup.sh
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+  windows:
+    needs: linux
+    runs-on: windows-2025
+    timeout-minutes: 20
+    environment: ${{ inputs.distribution && 'windows-signing' || 'ci' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with: { name: windows-viewer, path: build }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with: { go-version: '1.25.x', cache: false }
+      - name: Verify Windows profile storage and interrupted pairing
+        working-directory: clients/web
+        run: |
+          go test -mod=readonly -count=1 ./...
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          go vet ./...
+      - name: Native x64 programs and codec tests
+        shell: powershell
+        run: |
+          .\tools\windows\blood.ps1 -Directory "$env:RUNNER_TEMP\blood"
+          .\tools\windows\build.ps1
+      - name: Sign binaries before packaging
+        if: inputs.distribution
+        shell: powershell
+        env:
+          VEIN_WINDOWS_PFX: ${{ secrets.VEIN_WINDOWS_PFX }}
+          VEIN_WINDOWS_PASSWORD: ${{ secrets.VEIN_WINDOWS_PASSWORD }}
+        run: .\tools\windows\sign.ps1 -Stage Programs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-programs
+          path: |
+            build/win/*.exe
+            build/win/*.dll
+          if-no-files-found: error
+          retention-days: 1
+  msi:
+    needs: windows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with: { name: windows-programs, path: build/win }
+      - run: tools/msi.sh --have
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-package
+          path: |
+            build/vein-*.msi
+            build/vein-*-windows-viewer-x64.zip
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+  installer:
+    needs: msi
+    runs-on: windows-2025
+    timeout-minutes: 15
+    environment: ${{ inputs.distribution && 'windows-signing' || 'ci' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with: { name: windows-package, path: build }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with: { go-version: '1.25.x', cache: false }
+      - name: Compile the installed viewer interop test
+        working-directory: clients/web
+        run: go test -mod=readonly -c -o ../../build/viewer-tests.exe
+      - name: Sign installer
+        if: inputs.distribution
+        shell: powershell
+        env:
+          VEIN_WINDOWS_PFX: ${{ secrets.VEIN_WINDOWS_PFX }}
+          VEIN_WINDOWS_PASSWORD: ${{ secrets.VEIN_WINDOWS_PASSWORD }}
+        run: .\tools\windows\sign.ps1 -Stage Installer
+      - name: Upgrade from 0.1.1, reinstall and remove
+        shell: powershell
+        env:
+          SIGNED: ${{ inputs.distribution }}
+        run: |
+          $old = "$env:RUNNER_TEMP\previous.msi"
+          curl.exe -fsSL --retry 3 -o $old https://github.com/blooddownunder/vein/releases/download/v0.1.1/vein-0.1.1-x64.msi
+          if ($LASTEXITCODE -or (Get-FileHash $old).Hash -ne '940136be75a4f9f0bd7af95f11398caca6ce7fc9031ef5183f13de62d83605c9') { throw 'Previous MSI checksum mismatch' }
+          $version = (Get-Content -Raw VERSION).Trim()
+          .\tests\windows.ps1 -Installer "build\vein-$version-x64.msi" -Previous $old -DisposableGuest -RequireSignatures:($env:SIGNED -eq 'true')
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: deliver-windows
+          path: |
+            build/vein-*.msi
+            build/vein-*-windows-viewer-x64.zip
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+  apple:
+    runs-on: macos-26
+    timeout-minutes: 55
+    environment: ${{ inputs.distribution && 'apple-signing' || 'ci' }}
+    env:
+      VEIN_TEST_SIMULATOR: '1'
+      VEIN_BUILD_NUMBER: ${{ github.run_number }}${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+      - run: |
+          xcodebuild -version
+          xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+          brew install xcodegen age
+          tools/blood.sh "$RUNNER_TEMP/blood"
+      - if: ${{ !inputs.distribution }}
+        name: Build and test all three apps from the Apple source ZIP
+        run: |
+          version=$(cat VERSION)
+          src="vein-$version-apple-source"
+          python3 apple/source.py "$RUNNER_TEMP/source"
+          ditto -x -k "$RUNNER_TEMP/source/$src.zip" "$RUNNER_TEMP/source"
+          (cd "$RUNNER_TEMP/source/$src" && apple/package.sh check)
+          mkdir -p build
+          mv "$RUNNER_TEMP/source/$src/build/vein-$version-macos-arm64-local.dmg" build/
+      - if: inputs.distribution
+        name: Sign, notarize and export for TestFlight
+        env:
+          VEIN_RUNNER: ${{ runner.environment }}
+          VEIN_TEAM: ${{ vars.VEIN_TEAM }}
+          VEIN_MAC_IDENTITY: ${{ vars.VEIN_MAC_IDENTITY }}
+          VEIN_KEY_ID: ${{ vars.VEIN_KEY_ID }}
+          VEIN_ISSUER: ${{ vars.VEIN_ISSUER }}
+          VEIN_IPA_RECIPIENT: ${{ vars.VEIN_IPA_RECIPIENT }}
+          VEIN_APPLE_P12: ${{ secrets.VEIN_APPLE_P12 }}
+          VEIN_APPLE_PASSWORD: ${{ secrets.VEIN_APPLE_PASSWORD }}
+          VEIN_APPLE_PROFILE: ${{ secrets.VEIN_APPLE_PROFILE }}
+          VEIN_APPLE_API_KEY: ${{ secrets.VEIN_APPLE_API_KEY }}
+        run: apple/ci-sign.sh
+      - if: inputs.distribution
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: testflight-encrypted
+          path: build/testflight/*.ipa.age
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: deliver-apple
+          path: build/vein-*-macos-arm64*.dmg
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

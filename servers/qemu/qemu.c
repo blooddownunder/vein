@@ -22,7 +22,8 @@
 #include "edid.h"
 #include "input.h"
 #include "seal.h"
-#include "qrcodegen/qrcodegen.h"
+#include "devices.h"
+#include "host.h"
 #include "server.h"
 #include "snd.h"
 #include "vhost.h"
@@ -61,7 +62,7 @@ static struct {
         pthread_mutex_t mu;
         pthread_cond_t go;
         int sock, lis; // the VM's serial port
-        uint32_t kind, len;
+        uint32_t kind, len, session;
         uint8_t *data; // for the VM
     } clip;
 } Q;
@@ -90,12 +91,13 @@ typedef struct __attribute__((packed)) {
 static void clip_in(uint32_t kind, uint8_t *data, uint32_t len) {
     pthread_mutex_lock(&Q.clip.mu);
     free(Q.clip.data);
+    Q.clip.session = server_clip_session();
     Q.clip.kind = kind, Q.clip.data = data, Q.clip.len = len;
     pthread_cond_signal(&Q.clip.go);
     pthread_mutex_unlock(&Q.clip.mu);
 }
 
-static void clip_guest(uint32_t kind, const uint8_t *data, uint32_t len) {
+static void clip_guest(uint32_t session, uint32_t kind, const uint8_t *data, uint32_t len) {
     server_lock();
     if (!kind) {
         server_say("clipboard agent started in the VM");
@@ -107,7 +109,7 @@ static void clip_guest(uint32_t kind, const uint8_t *data, uint32_t len) {
         pthread_mutex_unlock(&Q.clip.mu);
         if (last && !waiting) clip_in(k, memcpy(must(malloc(n)), last, n), n);
     } else {
-        server_clip(kind, data, len);
+        server_clip(session, kind, data, len);
     }
     server_unlock();
 }
@@ -116,7 +118,9 @@ static void clip_guest(uint32_t kind, const uint8_t *data, uint32_t len) {
 static bool clip_read(void) {
     static uint8_t *buf;
     static size_t n, cap;
+    static uint32_t session;
     for (;;) {
+        if (!n) session = server_clip_session();
         if (cap - n < 65536) buf = must(realloc(buf, cap = cap * 2 + 131072));
         ssize_t k = recv(Q.clip.sock, buf + n, cap - n, MSG_DONTWAIT);
         if (k < 0 && errno == EINTR) continue;
@@ -135,7 +139,7 @@ static bool clip_read(void) {
                 continue;
             }
             if (n - at < sizeof h + h.len) break;
-            clip_guest(h.kind, buf + at + sizeof h, h.len);
+            clip_guest(session, h.kind, buf + at + sizeof h, h.len);
             at += sizeof h + h.len;
         }
         memmove(buf, buf + at, n -= at);
@@ -155,7 +159,7 @@ static void *clip_write(void *arg) {
         uint8_t *data = Q.clip.data;
         ClipHead h = {{'V', 'C', 'L', 'P'}, Q.clip.kind, Q.clip.len};
         Q.clip.data = NULL;
-        int fd = Q.clip.sock < 0 ? -1 : fcntl(Q.clip.sock, F_DUPFD_CLOEXEC, 0);
+        int fd = Q.clip.sock < 0 || Q.clip.session != server_clip_session() ? -1 : fcntl(Q.clip.sock, F_DUPFD_CLOEXEC, 0);
         pthread_mutex_unlock(&Q.clip.mu);
         if (fd >= 0) {
             bool ok = send(fd, &h, sizeof h, MSG_NOSIGNAL) == sizeof h;
@@ -505,10 +509,13 @@ static void *wave_run(void *arg) {
     int16_t pcm[AUDIO_FRAMES * 2];
     size_t n = 0, have = 0;
     bool playing = false;
+    uint32_t generation = server_media_generation();
     (void)arg;
     for (;;) {
         struct pollfd p = {wave, POLLIN, 0};
         bool late = !poll(&p, 1, playing || n ? 60 : -1);
+        uint32_t current = server_media_generation();
+        if (generation != current) generation = current, have = 0, playing = false;
         ssize_t k = late ? 0 : read(wave, in + n, sizeof in - n);
         if (k > 0) n += (size_t)k;
         size_t at = 0;
@@ -524,11 +531,11 @@ static void *wave_run(void *arg) {
             memcpy((uint8_t *)pcm + have, in + at, FRAME);
             if ((have += FRAME) < CHUNK) continue;
             have = 0, playing = true;
-            server_sound(pcm, 0);
+            server_sound_for(generation, pcm, 0);
         }
         memmove(in, in + at, n -= at);
         if (late) {
-            if (playing) server_sound(NULL, AUDIO_END);
+            if (playing) server_sound_for(generation, NULL, AUDIO_END);
             playing = false, have = n = 0;
         }
     }
@@ -602,37 +609,22 @@ static const char USAGE[] =
     "  --video-rate MBITS   most the video may use (default: by picture size)\n"
     "  --stats              print rates every second\n"
     "  --genkey FILE        write a new key and exit\n"
-    "  --qr                 show the text from stdin as a QR code and exit\n";
-
-// Two modules to a character, dark on light whatever the colours of the terminal are.
-static int show_qr(void) {
-    static uint8_t qr[qrcodegen_BUFFER_LEN_MAX], tmp[qrcodegen_BUFFER_LEN_MAX];
-    char text[1500];
-    size_t len = fread(text, 1, sizeof text - 1, stdin);
-    while (len && text[len - 1] == '\n') len--;
-    text[len] = 0;
-    if (!len || !qrcodegen_encodeText(text, tmp, qr, qrcodegen_Ecc_LOW, 1, 40, qrcodegen_Mask_AUTO, true)) return 1;
-    int n = qrcodegen_getSize(qr);
-    for (int y = -3; y < n + 3; y += 2) {
-        fputs("\033[38;5;16;48;5;231m", stdout);
-        for (int x = -3; x < n + 3; x++) {
-            bool a = qrcodegen_getModule(qr, x, y), b = qrcodegen_getModule(qr, x, y + 1);
-            fputs(a ? b ? "█" : "▀" : b ? "▄" : " ", stdout);
-        }
-        puts("\033[0m");
-    }
-    return 0;
-}
+    "  --qr                 show the text from stdin as a QR code and exit\n"
+    "  --devices DIR        private device directory (invite NAME, devices, revoke ID)\n"
+    "  --discoverable NAME  advertise this display on the trusted LAN\n";
 
 int main(int argc, char **argv) {
-    enum { O_KEY = 1, O_DIR, O_GPU, O_KBD, O_TAB, O_FD, O_LISTEN, O_PORT, O_MODE, O_THREADS, O_LOSSY, O_VIDEO, O_NODE, O_RATE, O_STATS, O_GENKEY, O_CAPS, O_QR, O_IGNORE };
+    enum { O_KEY = 1, O_DIR, O_GPU, O_KBD, O_TAB, O_FD, O_LISTEN, O_PORT, O_MODE, O_THREADS, O_LOSSY, O_VIDEO, O_NODE, O_RATE, O_STATS, O_GENKEY, O_CAPS, O_QR, O_IGNORE, O_DEVICES, O_DISCOVER, O_PUBLISH, O_VIEW, O_VERSION, O_HELP };
     static const struct option opts[] = {
         {"key", 1, 0, O_KEY}, {"dir", 1, 0, O_DIR}, {"gpu", 1, 0, O_GPU}, {"keyboard", 1, 0, O_KBD}, {"tablet", 1, 0, O_TAB},
         {"fd", 1, 0, O_FD}, {"listen", 1, 0, O_LISTEN}, {"port", 1, 0, O_PORT}, {"mode", 1, 0, O_MODE}, {"threads", 1, 0, O_THREADS},
         {"lossy", 1, 0, O_LOSSY}, {"video", 1, 0, O_VIDEO}, {"video-node", 1, 0, O_NODE}, {"video-rate", 1, 0, O_RATE}, {"stats", 0, 0, O_STATS}, {"genkey", 1, 0, O_GENKEY}, {"print-capabilities", 0, 0, O_CAPS}, {"qr", 0, 0, O_QR},
-        {"render-node", 1, 0, O_IGNORE}, {0},
+        {"devices", 1, 0, O_DEVICES}, {"discoverable", 1, 0, O_DISCOVER}, {"publish-only", 0, 0, O_PUBLISH}, {"view-only", 0, 0, O_VIEW},
+        {"version", 0, 0, O_VERSION}, {"help", 0, 0, O_HELP}, {"render-node", 1, 0, O_IGNORE}, {0},
     };
     const char *key = NULL, *host = NULL;
+    const char *discovery = NULL;
+    bool control = true, publish_only = false;
     char path[5][128] = {{0}}, pipe_path[128] = "";
     int fd = -1, port = VEIN_PORT, o;
     Q.width = 1920, Q.height = 1080, Q.hz = 240;
@@ -660,6 +652,12 @@ int main(int argc, char **argv) {
         case O_VIDEO: c.video_off = !strcmp(optarg, "off"); break;
         case O_NODE: c.video_node = optarg; break;
         case O_QR: return show_qr();
+        case O_DEVICES: c.devices = optarg; break;
+        case O_VIEW: control = false; break;
+        case O_DISCOVER: discovery = optarg; break;
+        case O_PUBLISH: publish_only = true; break;
+        case O_VERSION: puts(VEIN_RELEASE); return 0;
+        case O_HELP: fputs(USAGE, stdout); return 0;
         case O_RATE: c.video_rate = (uint32_t)atoi(optarg) * 1000000u; break;
         case O_STATS: c.stats = true; break;
         case O_GENKEY:
@@ -670,6 +668,15 @@ int main(int argc, char **argv) {
         case O_IGNORE: break;
         default: fputs(USAGE, stderr); return 2;
         }
+    if (optind < argc) {
+        if (!c.devices || optind + (!strcmp(argv[optind], "devices") ? 1 : 2) != argc)
+            return fputs(USAGE, stderr), 2;
+        return devices_command(c.devices, argv[optind], argv[optind+1], control);
+    }
+    if (port < 1 || port > 65535) return fputs(USAGE, stderr), 2;
+    // Debian's system bus can refuse DynamicUser clients. The companion
+    // parses the same options, but receives neither sockets nor credentials.
+    if (publish_only) return discovery && *discovery ? host_publish(discovery, port, host) : 0;
     int lis[5] = {-1, -1, -1, -1, -1};
     bool service = false;
     if (!key || (fd < 0 && !path[0][0] && (!(service = from_systemd(lis)) || lis[0] < 0))) {
@@ -712,6 +719,9 @@ int main(int argc, char **argv) {
         server_say("%s", why);
         return 1;
     }
+    char active_mode[64];
+    snprintf(active_mode, sizeof active_mode, "%ux%u@%u", Q.width, Q.height, Q.hz);
+    host_start(&c, active_mode, discovery, service && getenv("VEIN_DISCOVERY_UNIT"));
     connected(false, NULL);
     server_say("mode %ux%u@%u", Q.width, Q.height, Q.hz);
     pthread_t t;

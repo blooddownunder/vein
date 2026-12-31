@@ -29,7 +29,7 @@ static void play(IMMDeviceEnumerator *all) {
     if (FAILED(hr) && hr != told) server_say("no sound: error %08lx", hr);
     told = hr;
     int16_t pcm[AUDIO_FRAMES * 2];
-    uint32_t have = 0;
+    uint32_t have = 0, generation = server_media_generation();
     bool playing = false;
     uint64_t heard = 0, look = now_us() + 1000000;
     while (SUCCEEDED(hr) && !WaitForSingleObject(win_on, 0)) {
@@ -39,18 +39,20 @@ static void play(IMMDeviceEnumerator *all) {
         UINT32 n;
         DWORD fl;
         while ((hr = IAudioCaptureClient_GetBuffer(cap, &d, &n, &fl, NULL, NULL)) == S_OK) {
+            uint32_t current = server_media_generation();
+            if (generation != current) generation = current, have = 0, playing = false;
             for (UINT32 at = 0; at < n;) {
                 uint32_t k = n - at < AUDIO_FRAMES - have ? n - at : AUDIO_FRAMES - have;
                 if (fl & AUDCLNT_BUFFERFLAGS_SILENT) memset(pcm + have * 2, 0, k * 4);
                 else memcpy(pcm + have * 2, d + at * 4, k * 4);
                 at += k, have += k;
-                if (have == AUDIO_FRAMES) server_sound(pcm, 0), have = 0;
+                if (have == AUDIO_FRAMES) server_sound_for(generation, pcm, 0), have = 0;
             }
             IAudioCaptureClient_ReleaseBuffer(cap, n);
             heard = now, playing = true;
         }
         // Windows gives nothing at all while nothing plays.
-        if (playing && now - heard > 100000) server_sound(NULL, AUDIO_END), playing = false, have = 0;
+        if (playing && now - heard > 100000) server_sound_for(generation, NULL, AUDIO_END), playing = false, have = 0;
         if (now > look) {
             IMMDevice *other;
             LPWSTR oid;
@@ -62,7 +64,7 @@ static void play(IMMDeviceEnumerator *all) {
             if (!same) break;
         }
     }
-    if (playing) server_sound(NULL, AUDIO_END);
+    if (playing) server_sound_for(generation, NULL, AUDIO_END);
     if (c) IAudioClient_Stop(c);
     RELEASE(cap);
     RELEASE(c);

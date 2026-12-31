@@ -1,0 +1,14 @@
+Package: vein-remote
+Version: @VERSION@
+Architecture: amd64
+Maintainer: Upcastr <hello@blooddownunder.dev>
+Homepage: https://blooddownunder.dev/vein/
+Section: net
+Priority: optional
+Installed-Size: @SIZE@
+Depends: libc6 (>= 2.36), libssl3 | libssl3t64, python3 (>= 3.9), libsystemd0, libwayland-client0, libxkbcommon0, libpipewire-0.3-0 | libpipewire-0.3-0t64, libsdl2-2.0-0
+Recommends: xdg-utils, systemd, dbus-user-session, xdg-desktop-portal
+Suggests: avahi-utils, libva-drm2
+Description: Vein Remote desktop viewer and screen sharing
+ Open Vein Remote to connect. To share this Wayland desktop and invite
+ devices, open Vein Sharing or run vein-setup as the signed-in user.

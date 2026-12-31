@@ -26,7 +26,7 @@ static void *drain(void *arg) {
         ssize_t k = read(p->fd, d + n, cap - n);
         if (k < 0 && (errno == EINTR || errno == EAGAIN)) continue;
         if (k <= 0) {
-            if (!k && n) server_lock(), server_clip(p->kind, d, (uint32_t)n), server_unlock();
+            if (!k && n) server_lock(), server_clip(p->id, p->kind, d, (uint32_t)n), server_unlock();
             break;
         }
         n += (size_t)k;
@@ -71,7 +71,7 @@ static bool go(void *(*f)(void *), Pipe v) {
     return false;
 }
 
-void pipe_read(int fd, uint32_t kind) { go(drain, (Pipe){.fd = fd, .kind = kind}); }
+void pipe_read(int fd, uint32_t kind, uint32_t session) { go(drain, (Pipe){.fd = fd, .kind = kind, .id = session}); }
 
 void pipe_write(int fd, const uint8_t *data, uint32_t len, void (*done)(uint32_t, bool), uint32_t id) {
     uint8_t *copy = malloc(len ? len : 1);

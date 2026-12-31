@@ -41,7 +41,7 @@ pthread_mutex_t win_area_mu = SRWLOCK_INIT;
 void screen_taken(void) { SetEvent(C.taken); }
 
 bool win_follow_desktop(void) {
-    static __declspec(thread) HDESK mine;
+    static _Thread_local HDESK mine;
     HDESK d = OpenInputDesktop(0, FALSE, GENERIC_ALL);
     if (!d) return false;
     if (!SetThreadDesktop(d)) {

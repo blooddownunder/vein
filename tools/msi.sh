@@ -5,10 +5,10 @@ set -eu
 cd "$(dirname "$0")/.."
 v=$(cat VERSION) out=vein-$(cat VERSION)-x64.msi d=build/win
 mkdir -p "$d"
-[ "${1:-}" = --have ] || for f in vein-server.exe Vein.exe vein_core.dll; do python3 tools/windows/get.py "C:\\dev\\vein\\out\\$f" "$d/$f"; done
+[ "${1:-}" = --have ] || for f in vein-server.exe Vein.exe vein_core.dll VeinViewer.exe; do python3 tools/windows/get.py "C:\\dev\\vein\\out\\$f" "$d/$f"; done
+for f in vein-server.exe Vein.exe vein_core.dll VeinViewer.exe; do test -s "$d/$f" || { echo "Missing $d/$f" >&2; exit 1; }; done
 sed 's/$/\r/' LICENSE > "$d/LICENSE.txt"
-# Vein.exe embeds two OpenMono fonts. Ship their licence with the notices.
-sed 's/$/\r/' THIRD-PARTY-NOTICES.md assets/fonts/OpenMono-OFL.txt > "$d/THIRD-PARTY-NOTICES.txt"
+sed 's/$/\r/' THIRD-PARTY-NOTICES.md assets/fonts/*-OFL.txt > "$d/THIRD-PARTY-NOTICES.txt"
 cp servers/windows/app/vein.wxs servers/windows/app/vein.ico tools/windows/sortmsi.py "$d/"
 docker image inspect vein-msi >/dev/null 2>&1 || printf 'FROM debian:trixie-slim\nRUN apt-get update && apt-get install -y --no-install-recommends wixl msitools python3-olefile\n' | docker build -t vein-msi -
 # wixl cannot place the steps and the removal of the old version, nor run a program that is not installed yet.
@@ -40,8 +40,18 @@ step VeinUndoInstall 5900 'NOT Installed AND NOT WIX_UPGRADE_DETECTED'
 step VeinInstall 5901 'NOT REMOVE'
 step VeinOpen 6610 'NOT Installed AND UILevel > 2'
 python3 sortmsi.py v.msi 7
+msiinfo export v.msi Property | grep -F "ProductVersion$(printf '\t')$1" >/dev/null
+msiinfo export v.msi Shortcut | grep -F '[VEINDIR]VeinViewer.exe' >/dev/null
+msiinfo export v.msi InstallExecuteSequence | grep -F 'VeinInstall' >/dev/null
+tmp=$(mktemp -d)
+msiextract -C "$tmp" v.msi >/dev/null
+for f in vein-server.exe Vein.exe vein_core.dll VeinViewer.exe LICENSE.txt THIRD-PARTY-NOTICES.txt; do
+    cmp "$tmp/Vein/$f" "$f"
+done
 chown "$2" v.msi
 S
-docker run --rm -v "$PWD/$d:/w" vein-msi sh /w/steps.sh "$v" "$(id -u):$(id -g)"
+docker run --rm --network none -v "$PWD/$d:/w" vein-msi sh /w/steps.sh "$v" "$(id -u):$(id -g)"
 mv "$d/v.msi" "build/$out"
-ls -l "build/$out"
+python3 -m zipfile -c "build/vein-$v-windows-viewer-x64.zip" "$d/VeinViewer.exe" "$d/LICENSE.txt" "$d/THIRD-PARTY-NOTICES.txt"
+python3 -m zipfile -t "build/vein-$v-windows-viewer-x64.zip"
+ls -l "build/$out" "build/vein-$v-windows-viewer-x64.zip"

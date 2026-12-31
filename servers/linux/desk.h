@@ -18,6 +18,10 @@ extern const Desk desk_wayland;
 // GNOME, KDE and others with the RemoteDesktop portal. The first start asks the person at the desk.
 extern const Desk desk_portal;
 
+// The portal prompts asynchronously. Distinguish a bound UDP socket from
+// permission to show the desktop and use the keyboard.
+void portal_status(const char *state);
+
 #define APP_ID "dev.veinremote.Server"
 
 // The mark on a clipboard that came from a client, so that it does not go back.
@@ -29,7 +33,7 @@ typedef struct {
 } Clip;
 
 // Both close `fd`, on a thread of their own, because the program at the other end can be slow.
-void pipe_read(int fd, uint32_t kind);                                                          // to the client's clipboard
+void pipe_read(int fd, uint32_t kind, uint32_t session);                                        // to the client's clipboard
 void pipe_write(int fd, const uint8_t *data, uint32_t len, void (*done)(uint32_t, bool), uint32_t id); // copies `data`
 
 // ~/.config/NAME, and makes the folders above it.

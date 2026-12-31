@@ -108,7 +108,7 @@ else
 fi
 
 activate "$work/restore" || fail "Restore incomplete. Backup retained in $backup"
-rm -f /etc/kvm/vein-audio
+rm -f /etc/kvm/vein-audio /etc/avahi/services/vein-remote.service
 if [ -L /sys/kernel/config/usb_gadget/g0/configs/c.1/uac1.vein ]; then
     echo "USB audio is still attached. Reboot the board to restore the stock USB configuration."
 fi
