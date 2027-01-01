@@ -7,14 +7,18 @@ struct SessionScreen: View {
     @State private var allShortcuts = false
     @State private var help = false
 
+    private var ready: Bool { session.phase == .connected && session.hasPicture }
+    private let automaticHelp = ProcessInfo.processInfo.environment["VEIN_OPEN"] == nil
+    private var helpKey: String { session.readOnly ? "helped.view" : "helped" }
+
     init(connection: Connection, store: ConnectionStore) { _session = StateObject(wrappedValue: RemoteSession(connection, store: store)) }
 
     var body: some View {
         ZStack {
             RemoteViewHost(session: session).ignoresSafeArea()
             SessionCover(session: session, noAnswer: "Check that sharing is on, this iPhone is on the same network, and Local Network is on for Vein in Settings.") { leave() }
-                .ignoresSafeArea().allowsHitTesting(session.phase != .connected || !session.hasPicture)
-            if session.phase == .connected && session.hasPicture { GeometryReader { g in
+                .ignoresSafeArea().allowsHitTesting(!ready)
+            if ready { GeometryReader { g in
                 let wide = g.size.width > g.size.height || g.size.height < 330
                 SessionBar(session: session, vertical: wide, short: g.size.height < 330, allShortcuts: $allShortcuts, help: $help) { leave() }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: wide ? .trailing : .bottom)
@@ -51,13 +55,13 @@ struct SessionScreen: View {
             debugTyping()
             #endif
         }
-        .onChange(of: session.phase == .connected && session.hasPicture) { _, ready in
+        .onChange(of: ready) { _, ready in
             guard ready else { help = false; allShortcuts = false; return }
-            let key = session.readOnly ? "helped.view" : "helped"
-            if !UserDefaults.standard.bool(forKey: key), ProcessInfo.processInfo.environment["VEIN_OPEN"] == nil {
-                UserDefaults.standard.set(true, forKey: key)
-                help = true
-            }
+            if automaticHelp && !UserDefaults.standard.bool(forKey: helpKey) { help = true }
+        }
+        .onChange(of: help) { _, showing in
+            // A dropped connection can close the sheet before the user sees it.
+            if !showing && ready && automaticHelp { UserDefaults.standard.set(true, forKey: helpKey) }
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false

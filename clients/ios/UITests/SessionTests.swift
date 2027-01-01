@@ -133,9 +133,14 @@ final class SessionTests: XCTestCase {
             if metal {
                 if first {
                     XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: transition), "Missing viewer gesture help")
+                    // Interrupt the first session without dismissing the guide.
+                    // It should return with the picture until the user closes it.
+                    reopen()
+                    XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: transition), "Lost interrupted viewer gesture help")
                     app.buttons["Done"].tap()
                 }
                 XCTAssertTrue(app.buttons["More"].waitForExistence(timeout: transition), "Missing first picture")
+                if !first { XCTAssertFalse(app.buttons["Done"].exists, "Repeated dismissed viewer help") }
             }
             XCTAssertTrue(viewers.waitForExistence(timeout: transition))
             XCTAssertFalse(app.buttons["Show keyboard"].exists)
@@ -167,6 +172,7 @@ final class SessionTests: XCTestCase {
                     app.buttons["Done"].tap()
                 }
                 XCTAssertTrue(app.buttons["Show keyboard"].waitForExistence(timeout: transition))
+                if !first { XCTAssertFalse(app.buttons["Done"].exists, "Repeated dismissed controller help") }
             } else {
                 XCTAssertTrue(button(app, "Disconnect").waitForExistence(timeout: transition))
             }
