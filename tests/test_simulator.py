@@ -1,8 +1,9 @@
 """Check Xcode simulator selection and teardown without touching a developer's devices."""
+import io
 import json
 import subprocess
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import simulator
 
@@ -27,6 +28,20 @@ class SimulatorTests(unittest.TestCase):
         self.inventory["runtimes"][0].pop("supportedDeviceTypes")
         with self.assertRaisesRegex(RuntimeError, "iOS 26"):
             simulator.iphone(self.inventory)
+
+    def test_prefer_a_small_display_on_the_latest_usable_runtime(self):
+        compact = "com.apple.CoreSimulator.SimDeviceType.iPhone-SE-3rd-generation"
+        self.inventory["devices"][self.runtime] = [
+            {"deviceTypeIdentifier": self.type, "isAvailable": True},
+            {"deviceTypeIdentifier": compact, "isAvailable": False},
+        ]
+        self.assertEqual(simulator.iphone(self.inventory), (self.type, self.runtime))
+        # The disposable phone need not be a copy of an existing device.
+        self.inventory["runtimes"][0]["supportedDeviceTypes"].append({"identifier": compact})
+        self.assertEqual(simulator.iphone(self.inventory), (compact, self.runtime))
+        newer = self.inventory["runtimes"][1]
+        newer["isAvailable"] = True
+        self.assertEqual(simulator.iphone(self.inventory), (self.type, newer["identifier"]))
 
     def test_failed_build_deletes_only_new_phone(self):
         model = "com.apple.CoreSimulator.SimDeviceType.iPhone-16"
@@ -81,3 +96,26 @@ class SimulatorTests(unittest.TestCase):
             viewer.assert_not_called()
             self.assertIn("-only-testing:VeinUITests/SessionTests/testManagedInvitation", run.call_args_list[2].args[0])
             self.assertEqual(run.call_args.args[0], ["xcrun", "simctl", "delete", new])
+
+    def test_slow_laptop_failure_still_fails_after_successful_ui_test(self):
+        server, laptop = MagicMock(), MagicMock()
+        server.__enter__.return_value = server
+        laptop.__enter__.return_value = laptop
+        server.stdout = io.StringIO("ready\n" + "ab" * 32 + "\n")
+        laptop.stdout = io.StringIO("cd" * 32 + "\n")
+
+        def finish(*, timeout):
+            # A hosted Mac can pause for over 20 seconds during the test.
+            if timeout < 25:
+                raise subprocess.TimeoutExpired("laptop", timeout)
+            laptop.returncode = 1
+
+        laptop.communicate.side_effect = finish
+        with patch.object(subprocess, "Popen", side_effect=[server, laptop]), \
+             patch.object(subprocess, "run") as ui:
+            with self.assertRaisesRegex(RuntimeError, "handover or reconnect"):
+                simulator.run_viewer("test-display", ["xcodebuild"], {})
+            ui.assert_called_once()
+            laptop.communicate.assert_called_once()
+            server.kill.assert_called_once()
+            laptop.kill.assert_called_once()

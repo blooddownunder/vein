@@ -100,6 +100,9 @@ final class SessionTests: XCTestCase {
         }
         let app = XCUIApplication()
         let metal = MTLCreateSystemDefaultDevice() != nil
+        // On a hosted simulator even one accessibility snapshot during a
+        // role change can take over 20 seconds. Still require each transition.
+        let transition: TimeInterval = 60
         let viewers = app.descendants(matching: .any)["view-only"]
         let saved = app.buttons.matching(identifier: "connection-Simulator display")
         func reopen() {
@@ -118,7 +121,7 @@ final class SessionTests: XCTestCase {
             XCTAssertTrue(saved.firstMatch.waitForExistence(timeout: 8))
             XCTAssertEqual(saved.count, 1)
         }
-        app.launch()
+        // open(_:) launches the app itself. Start directly with the invitation.
         scan(app, url)
         let alert = app.alerts["Add Simulator display?"]
         XCTAssertTrue(alert.waitForExistence(timeout: 8))
@@ -129,12 +132,12 @@ final class SessionTests: XCTestCase {
             // saved access still have to work on those hosts.
             if metal {
                 if first {
-                    XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 15), "Missing viewer gesture help")
+                    XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: transition), "Missing viewer gesture help")
                     app.buttons["Done"].tap()
                 }
-                XCTAssertTrue(app.buttons["More"].waitForExistence(timeout: 15), "Missing first picture")
+                XCTAssertTrue(app.buttons["More"].waitForExistence(timeout: transition), "Missing first picture")
             }
-            XCTAssertTrue(viewers.waitForExistence(timeout: 15))
+            XCTAssertTrue(viewers.waitForExistence(timeout: transition))
             XCTAssertFalse(app.buttons["Show keyboard"].exists)
             XCTAssertFalse(app.buttons["Paste"].exists)
             disconnect(guest: true)
@@ -146,26 +149,26 @@ final class SessionTests: XCTestCase {
         XCTAssertTrue(replace.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Remote control'")).firstMatch.exists)
         replace.buttons["Replace and connect"].tap()
         let take = button(app, "Take over")
-        XCTAssertTrue(take.waitForExistence(timeout: 15), "The Mac should still have control")
+        XCTAssertTrue(take.waitForExistence(timeout: transition), "The Mac should still have control")
         if metal {
             button(app, "View only").tap()
-            XCTAssertTrue(viewers.waitForExistence(timeout: 15))
-            XCTAssertTrue(app.buttons["More"].waitForExistence(timeout: 15))
+            XCTAssertTrue(viewers.waitForExistence(timeout: transition))
+            XCTAssertTrue(app.buttons["More"].waitForExistence(timeout: transition))
             app.buttons["More"].tap()
             app.buttons["Request control"].tap()
-            XCTAssertTrue(take.waitForExistence(timeout: 15), "Requesting control displaced the Mac")
+            XCTAssertTrue(take.waitForExistence(timeout: transition), "Requesting control displaced the Mac")
         }
         take.tap()
         for first in [true, false] {
             if !first { reopen() }
             if metal {
                 if first {
-                    XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 15), "Missing controller gesture help")
+                    XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: transition), "Missing controller gesture help")
                     app.buttons["Done"].tap()
                 }
-                XCTAssertTrue(app.buttons["Show keyboard"].waitForExistence(timeout: 15))
+                XCTAssertTrue(app.buttons["Show keyboard"].waitForExistence(timeout: transition))
             } else {
-                XCTAssertTrue(button(app, "Disconnect").waitForExistence(timeout: 15))
+                XCTAssertTrue(button(app, "Disconnect").waitForExistence(timeout: transition))
             }
             XCTAssertFalse(viewers.exists)
             disconnect(guest: false)

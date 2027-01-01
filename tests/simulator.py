@@ -40,7 +40,9 @@ def run_viewer(display, command, env, *, timeout=300):
                         subprocess.run(command, check=True, timeout=timeout, env={
                             **env, "TEST_RUNNER_VEIN_VIEWER_LINK": f"{url}{viewer}&role=view",
                             "TEST_RUNNER_VEIN_CONTROL_LINK": f"{url}{phone}&role=control"})
-                        laptop.communicate(timeout=12)
+                        # A busy simulator can stall the host for tens of seconds.
+                        # The client still requires MOVED and a fresh viewer frame.
+                        laptop.communicate(timeout=60)
                         if laptop.returncode:
                             raise RuntimeError("The other controller did not receive the handover or reconnect")
                     finally:
@@ -69,19 +71,21 @@ def iphone(inventory):
     runtimes = [r for r in inventory["runtimes"] if r["isAvailable"] and ".iOS-26-" in r["identifier"]]
     for runtime in sorted(runtimes, key=lambda r: tuple(map(int, r["version"].split("."))), reverse=True):
         identifier = runtime["identifier"]
-        for device in inventory["devices"].get(identifier, []):
-            model = device.get("deviceTypeIdentifier", "")
-            if device["isAvailable"] and ".iPhone-" in model:
-                return model, identifier
-        for device in runtime.get("supportedDeviceTypes", []):
-            if ".iPhone-" in device["identifier"]:
-                return device["identifier"], identifier
+        models = [d.get("deviceTypeIdentifier", "") for d in inventory["devices"].get(identifier, [])
+                  if d["isAvailable"]]
+        models.extend(d["identifier"] for d in runtime.get("supportedDeviceTypes", []))
+        phones = [model for model in models if ".iPhone-" in model]
+        if phones:
+            # Prefer a 2x display to reduce the simulator's rendering load.
+            compact = "com.apple.CoreSimulator.SimDeviceType.iPhone-SE-3rd-generation"
+            return (compact if compact in phones else phones[0]), identifier
     raise RuntimeError("Install an iOS 26 simulator runtime with iPhone support in Xcode")
 
 
 def simulator(display, xcodebuild):
     simctl = ["xcrun", "simctl"]
     model = iphone(json.loads(subprocess.check_output([*simctl, "list", "-j"])))
+    print("Testing on", *model, flush=True)
     # Never erase or change an existing simulator's Keychain or saved rows.
     device = subprocess.check_output([*simctl, "create", "Vein pairing test", *model], text=True).strip()
     if not re.fullmatch(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}", device):
