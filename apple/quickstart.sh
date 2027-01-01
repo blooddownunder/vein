@@ -24,8 +24,8 @@ fi
 export BLOOD_TOOLCHAIN=local VEIN_DISTRIBUTION=1 VEIN_TEAM=
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-if [[ $(blood --version 2>/dev/null || true) != "blood 0.0.29 "* ]]; then
-    echo "Preparing a temporary, checksum-verified copy of Blood 0.0.29."
+if [[ $(blood --version 2>/dev/null || true) != "blood 0.0.30 "* ]]; then
+    echo "Preparing a temporary, checksum-verified copy of Blood 0.0.30."
     GITHUB_PATH='' tools/blood.sh "$tmp/blood"
     export PATH="$tmp/blood:$PATH"
 fi

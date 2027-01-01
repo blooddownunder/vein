@@ -493,10 +493,10 @@ index 910a3de..2a8814a 100644
      let oses: [str; 9] = ["darwin", "linux", "windows", "wasi", "unknown", "ios", "tvos", "xros", "watchos"]
      let envs: [str; 10] = ["", "gnu", "musl", "msvc", "darwin", "wasm", "simulator", "macabi", "android", "android28"]
 diff --git a/compiler/drive_core/toolchain/link_toolchain.blood b/compiler/drive_core/toolchain/link_toolchain.blood
-index d5a07cb..619f4b0 100644
+index 96a8984..da993c5 100644
 --- a/compiler/drive_core/toolchain/link_toolchain.blood
 +++ b/compiler/drive_core/toolchain/link_toolchain.blood
-@@ -986,7 +986,7 @@ priv fn low_line_elf_output_contradicts(after: str, arch: compiler.TargetArch) -
+@@ -1069,7 +1069,7 @@ priv fn low_line_elf_output_contradicts(after: str, arch: compiler.TargetArch) -
              || after.contains("armelf")
              || after.contains("arm output")
              || (after.contains("i386") && !after.contains("x86-64"))
@@ -595,10 +595,10 @@ index 7b17cf6..6b43041 100644
  }
  
 diff --git a/compiler/drive_core/why_summary.blood b/compiler/drive_core/why_summary.blood
-index 410482e..2b328f1 100644
+index 9412b9d..c3eab74 100644
 --- a/compiler/drive_core/why_summary.blood
 +++ b/compiler/drive_core/why_summary.blood
-@@ -1187,7 +1187,7 @@ priv fn windows_sdk_hint_for(target: Option<Target>, host_arch: Option<compiler.
+@@ -1263,7 +1263,7 @@ priv fn windows_sdk_hint_for(target: Option<Target>, host_arch: Option<compiler.
          }
          .None => match host_arch {
              .Some(.Aarch64) => .Some(.Arm64)

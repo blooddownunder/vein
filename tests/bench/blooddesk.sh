@@ -1,5 +1,5 @@
 #!/bin/bash
-# Compare lossless tile codecs on Linux. Requires Blood 0.0.29, Clang and curl.
+# Compare lossless tile codecs on Linux. Requires Blood 0.0.30, Clang and curl.
 # CSV on stdout. Set CPU to pin the benchmark to a single logical CPU.
 set -euo pipefail
 cd "$(dirname "$0")/../.."

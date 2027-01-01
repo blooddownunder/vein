@@ -162,7 +162,7 @@ class AppleSourceTest(unittest.TestCase):
             stub("bin/xcodebuild", 'echo "Xcode ${TEST_XCODE:-26}.1"')
             stub("bin/xcodegen", "exit 0")
             stub("bin/xcrun", 'if [[ $1 == --sdk ]]; then [[ ${TEST_IOS:-1} == 1 ]]; fi')
-            stub("bin/blood", 'echo "blood ${TEST_BLOOD:-0.0.29} (test)"')
+            stub("bin/blood", 'echo "blood ${TEST_BLOOD:-0.0.30} (test)"')
             stub("bin/open", 'echo "open $*" >> log')
             stub("tools/blood.sh", 'echo compiler >> log; mkdir "$1"; cp bin/blood "$1/blood"')
             stub("build.sh", 'echo "build $*" >> log')
@@ -178,7 +178,7 @@ class AppleSourceTest(unittest.TestCase):
             self.assertFalse((root / "log").exists())
             run("mac").check_returncode()
             self.assertEqual((root / "log").read_text(), "package mac\n")
-            env.update(TEST_IOS="1", TEST_BLOOD="0.0.28")
+            env.update(TEST_IOS="1", TEST_BLOOD="0.0.29")
             run("iphone").check_returncode()
             self.assertEqual((root / "log").read_text().splitlines(), [
                 "package mac", "compiler", "build ios", "apple project", "open apple/Vein.xcodeproj"])

@@ -13,7 +13,7 @@ bash apple/quickstart.sh mac       # build the Mac viewer and sharing app
 bash apple/quickstart.sh iphone    # prepare the iPhone project and open Xcode
 ```
 
-The script uses Blood 0.0.29 if installed. Otherwise it downloads a temporary copy from GitHub and checks its SHA-256. It ignores personal connection presets.
+The script uses Blood 0.0.30 if installed. Otherwise it downloads a temporary copy from GitHub and checks its SHA-256. It ignores personal connection presets.
 
 - **Mac:** open `build/vein-0.2.0-macos-arm64-local.dmg`. Drag **Vein** to Applications to connect and **Vein Server** to share. This image uses ad hoc signing for local testing. Distribution requires notarisation.
 - **iPhone:** connect your iPhone with Developer Mode enabled. Choose the **Vein** scheme and the phone as your destination. On the **Vein** target’s **Signing & Capabilities** tab, choose your Apple developer team and a unique bundle identifier. Select **Product → Run**. Use the same identifier for later builds to keep your settings.
@@ -22,7 +22,7 @@ The local ZIP contains only the sources for the Apple apps and their tests. It h
 
 ## Build from the full repository
 
-On an Apple silicon Mac with Xcode 26 or newer, the iOS SDK and Metal toolchain, [XcodeGen](https://github.com/yonaskolb/XcodeGen) and [Blood](https://github.com/anomalyco/blood/releases/tag/v0.0.29) 0.0.29:
+On an Apple silicon Mac with Xcode 26 or newer (Apple Clang 17+), the iOS SDK and Metal toolchain, [XcodeGen](https://github.com/yonaskolb/XcodeGen) and [Blood](https://github.com/anomalyco/blood/releases/tag/v0.0.30) 0.0.30:
 
 ```sh
 ./build.sh codec && ./build.sh ios           # once, in the main folder

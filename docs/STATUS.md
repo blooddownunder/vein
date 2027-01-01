@@ -4,7 +4,9 @@ The 0.2.0 checks below are separate from the earlier platform tests and benchmar
 
 ## 0.2.0 candidate
 
-With Blood 0.0.29, all six codec tests and four embedded tests passed on Linux. The patched compiler produced matching host and RISC-V headers. The embedded library produced the same bytes on the host and under QEMU with both the generic RV64GC and T-Head C906 CPU models. The lossless codec benchmark checked all 6,144 measured frames against the original pixels.
+With Blood 0.0.30, all six codec tests and four embedded tests passed in both debug and release builds on Linux. The lossless benchmark decoded all 6,144 measured frames exactly. Each frame had the same payload size as with Blood 0.0.29.
+
+The NanoKVM compiler patch passed 30 targeted compiler tests and produced matching host and RISC-V headers. Both the original and SDK-compatible archives produced the same bytes as the host under QEMU with the generic RV64GC and T-Head C906 CPU models, using both glibc and musl.
 
 The Linux regression suite covers the portable Swift client, the private desktop portal, VM setup, the iOS simulator harness and offline release checks. The platform results below span the 0.2.0 candidate builds, including disposable VMs, isolated networks and GitHub-hosted runners. On Ubuntu 26.04 we also ran the Go 1.25.14 race tests, built the Linux and Windows viewers, exercised the three browser engines and checked HEVC recovery in WebKit.
 

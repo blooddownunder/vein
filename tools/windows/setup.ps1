@@ -5,11 +5,11 @@ curl.exe -sSfL -o vs_BuildTools.exe https://aka.ms/vs/17/release/vs_BuildTools.e
 if ((Get-AuthenticodeSignature vs_BuildTools.exe).Status -ne 'Valid') { throw 'bad signature' }
 $p = Start-Process .\vs_BuildTools.exe -Wait -PassThru -ArgumentList '--quiet','--wait','--norestart','--nocache','--installPath','C:\dev\vs','--add','Microsoft.VisualStudio.Component.VC.Tools.x86.x64','--add','Microsoft.VisualStudio.Component.Windows11SDK.22621','--add','Microsoft.VisualStudio.Component.VC.Llvm.Clang'
 "build tools exit " + $p.ExitCode
-$v='0.0.29'
+$v='0.0.30'
 $u="https://github.com/anomalyco/blood/releases/download/v$v"
 curl.exe -sSfL -o blood.zip "$u/blood-$v-windows-x86_64.zip"; curl.exe -sSfL -o SUMS.txt "$u/SHA256SUMS.txt"
 $want = ((Select-String 'windows-x86_64.zip' SUMS.txt).Line -split '\s+')[0]; $got=(Get-FileHash blood.zip -Algorithm SHA256).Hash.ToLower()
-"blood checksum ok: " + ($want -eq $got); if ($want -ne $got -or $got -ne 'd171ec135ccffc0ef69a218c25bcb349578775ad614adc26799cbc832d1388bb') { throw 'checksum' }
+"blood checksum ok: " + ($want -eq $got); if ($want -ne $got -or $got -ne 'cd2afe5aeeb4a63d72cf7800b27bb349a99b069ddbae7592852778dbf9fddbec') { throw 'checksum' }
 Expand-Archive -Force blood.zip C:\dev\blood
 Get-ChildItem C:\dev\blood -Recurse -Depth 2 | select -First 20 -Expand FullName
 Get-ChildItem C:\dev\vs\VC\Tools\Llvm\x64\bin -Filter *l*.exe -ea 0 | ? Name -match '^(clang|lld-link|clang-cl)\.exe$' | select -Expand FullName

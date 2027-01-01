@@ -32,7 +32,7 @@ On Windows, the helper protects saved connections with your Windows account's Da
 
 ## Build and test
 
-Use Blood 0.0.29, Go 1.25 or later, Clang and LLVM's `wasm-ld`. `./build.sh web` embeds the WebAssembly module, user interface and fonts in `build/vein-viewer`. Set `BLOOD_WASM_LD` to select a specific linker. Use `--no-open` to print a private launch URL in a terminal.
+Use Blood 0.0.30, Go 1.25 or later, Clang and LLVM's `wasm-ld`. `./build.sh web` embeds the WebAssembly module, user interface and fonts in `build/vein-viewer`. Set `BLOOD_WASM_LD` to select a specific linker. Use `--no-open` to print a private launch URL in a terminal.
 
 On Linux with Playwright Core and Chromium installed:
 
